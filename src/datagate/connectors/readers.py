@@ -419,19 +419,50 @@ def _to_str(v: Any) -> str | None:
 
 
 # ---- Parquet / Arrow -------------------------------------------------------------------------
-def iter_parquet(src: IO[bytes] | str, *, chunk_size: int, budget: Budget, path: str,
-                 columns: list[str] | None = None) -> Iterator[pa.Table]:
-    pf = pq.ParquetFile(src)
+def iter_parquet(src: IO[bytes] | str | pq.ParquetFile, *, chunk_size: int, budget: Budget, path: str,
+                 columns: list[str] | None = None,
+                 row_groups: list[int] | None = None) -> Iterator[tuple[int, pa.Table]]:
+    """Yield (first row number, table slice) per chunk, reading whole row groups (all, or the planned subset)."""
+    pf = src if isinstance(src, pq.ParquetFile) else pq.ParquetFile(src)
     md = pf.metadata
+    starts = [0]
     for rg in range(md.num_row_groups):
+        starts.append(starts[-1] + md.row_group(rg).num_rows)
+    local = isinstance(src, str)
+    for rg in (range(md.num_row_groups) if row_groups is None else row_groups):
         rgm = md.row_group(rg)
         compressed = sum(rgm.column(i).total_compressed_size for i in range(rgm.num_columns))
-        if budget.max_bytes is not None and budget.allowance(compressed) < compressed and not isinstance(src, str):
+        if budget.max_bytes is not None and budget.allowance(compressed) < compressed and not local:
             budget.exhausted_reason = budget.exhausted_reason or "--max-download-mb cap"
             return
         table = pf.read_row_group(rg, columns=columns)
         for off in range(0, table.num_rows, chunk_size):
-            yield table.slice(off, chunk_size)
+            yield starts[rg] + off, table.slice(off, chunk_size)
+
+
+def plan_row_groups(groups: list[tuple[str, int, int]], quota: int) -> dict[str, list[int]]:
+    """Choose row groups spread evenly over all files of a split until `quota` rows are covered.
+
+    `groups` is (file, row group, rows) in file order. Picks follow a bit-reversal (van der Corput) order over the
+    global row-group sequence, so any prefix of the picks is spread across the whole split, not its first file.
+    """
+    n = len(groups)
+    picked: dict[str, list[int]] = {}
+    if n == 0:
+        return picked
+    bits = max(1, (n - 1).bit_length())
+    order = sorted(range(n), key=lambda i: int(format(i, f"0{bits}b")[::-1], 2))
+    rows = 0
+    chosen = []
+    for i in order:
+        if rows >= quota:
+            break
+        chosen.append(i)
+        rows += groups[i][2]
+    for i in sorted(chosen):
+        f, rg, _ = groups[i]
+        picked.setdefault(f, []).append(rg)
+    return picked
 
 
 def parquet_summary(src: IO[bytes] | str) -> tuple[int, int, list[str]]:

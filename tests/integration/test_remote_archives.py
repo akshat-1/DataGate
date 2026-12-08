@@ -94,3 +94,81 @@ def test_archive_split_from_archive_name(tmp_path, cfg_factory):
                     zf.writestr(f"class{c}/img_{i}.jpg", _jpeg(rng, 32))
     report = run_audit(str(tmp_path), cfg_factory())
     assert sorted(s.name for s in report.dataset.splits) == ["test", "train"]
+
+
+def _shard(label: int, rows: int = 5000) -> bytes:
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    rng = np.random.default_rng(label)
+    table = pa.table({"x": rng.normal(size=rows), "z": rng.normal(size=rows), "label": [f"s{label}"] * rows})
+    buf = io.BytesIO()
+    pq.write_table(table, buf, row_group_size=500)
+    return buf.getvalue()
+
+
+def test_bounded_multi_parquet_spreads_over_all_shards(tmp_path, cfg_factory):
+    for k in range(4):
+        (tmp_path / f"train-{k:05d}-of-00004.parquet").write_bytes(_shard(k))
+    report = run_audit(str(tmp_path), cfg_factory(remote={"max_samples": 4000}))
+    split = report.dataset.splits[0]
+    assert split.samples <= 4000
+    assert set(split.label_counts) == {"s0", "s1", "s2", "s3"}
+    assert any("evenly spaced" in n for n in report.dataset.inferences)
+
+
+def test_plan_row_groups_spreads_and_covers_quota():
+    from datagate.connectors.readers import plan_row_groups
+
+    groups = [(f"f{f}", rg, 100) for f in range(4) for rg in range(10)]
+    plan = plan_row_groups(groups, 800)
+    assert set(plan) == {"f0", "f1", "f2", "f3"}
+    assert sum(len(v) for v in plan.values()) == 8
+    assert plan_row_groups(groups, 10_000) == {f"f{f}": list(range(10)) for f in range(4)}
+
+
+def _wds_shard(shard: int, label: str, n: int = 20) -> bytes:
+    rng = np.random.default_rng(100 + shard)
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tf:
+        for i in range(n):
+            key = f"{shard:04d}{i:04d}"
+            for ext, data in (("jpg", _jpeg(rng, 32)), ("cls", label.encode())):
+                info = tarfile.TarInfo(f"{key}.{ext}")
+                info.size = len(data)
+                tf.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+def test_webdataset_shards_spread_and_join_labels(server, cfg_factory):
+    for s in range(8):
+        server.add(f"/wds/train-{s:04d}.tar", _wds_shard(s, f"c{s // 2}"))  # labels sorted across shards
+    url = server.url("/wds/train-{0000..0007}.tar")
+    report = run_audit(url, cfg_factory(remote={"max_samples": 80}))
+    split = report.dataset.splits[0]
+    assert split.samples == 80
+    assert set(split.label_counts) == {"c0", "c1", "c2", "c3"}  # shards 0,4,2,6 -> every class
+    assert report.remote.files_total == 8 and report.remote.files_scanned == 4
+    assert not report.remote.is_complete_scan
+
+    full = run_audit(url, cfg_factory(remote={"mode": "full-stream"}))
+    assert full.dataset.total_samples == 160 and full.remote.is_complete_scan
+
+
+def test_brace_expansion_and_spread_order():
+    from datagate.connectors.remote.webdataset import expand_braces, has_braces, sample_key, spread_order
+
+    assert expand_braces("http://h/s-{00..02}.tar") == ["http://h/s-00.tar", "http://h/s-01.tar", "http://h/s-02.tar"]
+    assert expand_braces("http://h/{train,val}-{1..2}.tar") == [
+        "http://h/train-1.tar", "http://h/train-2.tar", "http://h/val-1.tar", "http://h/val-2.tar"]
+    assert has_braces("http://h/s-%7B0..3%7D.tar") and not has_braces("http://h/a{b}.tar")
+    assert spread_order(8) == [0, 4, 2, 6, 1, 5, 3, 7]
+    assert sorted(spread_order(5)) == list(range(5))
+    assert sample_key("d/0001.seg.png") == ("d/0001", "seg.png")
+
+
+def test_local_plain_tar_is_indexed(tmp_path, cfg_factory):
+    path = tmp_path / "data.tar"
+    path.write_bytes(_class_sorted_tar(classes=4, per_class=30))
+    report = run_audit(str(path), cfg_factory(remote={"max_samples": 20}))
+    assert set(report.dataset.splits[0].label_counts) == {f"class{c}" for c in range(4)}

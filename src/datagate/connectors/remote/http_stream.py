@@ -70,6 +70,10 @@ def sniff_magic(head: bytes) -> str | None:
 def open_http(spec: SourceSpec, cfg: ResolvedConfig, budget: Budget, events: EventSink, staging: Staging,
               client: HttpClient, split_filter: list[str] | None = None) -> Any:
     assert spec.url
+    from datagate.connectors.remote.webdataset import has_braces, open_webdataset
+
+    if has_braces(spec.url):
+        return open_webdataset(spec, cfg, budget, events, staging, client, split_filter)
     head = client.head(spec.url)
     return open_single_file(client, cfg, budget, events, staging, split_filter, provider="http",
                             display=scrub_url(spec.url), url=head.final_url or spec.url,

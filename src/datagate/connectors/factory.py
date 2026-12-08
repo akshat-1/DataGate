@@ -7,7 +7,7 @@ from typing import Any
 
 from datagate.config.loader import ResolvedConfig
 from datagate.connectors.dataset import TarStreamAdapter, TreeDatasetAdapter
-from datagate.connectors.filetree import LocalTree, TreeInfo, ZipTree
+from datagate.connectors.filetree import LocalTree, TarIndexTooLarge, TarIndexTree, TreeInfo, ZipTree
 from datagate.connectors.layout import file_format
 from datagate.connectors.remote.budget import Budget, Staging
 from datagate.connectors.remote.http_client import HttpClient
@@ -28,6 +28,14 @@ def open_source(spec: SourceSpec, cfg: ResolvedConfig, budget: Budget, events: E
         if fmt == "zip":
             return TreeDatasetAdapter(ZipTree(open(path, "rb"), budget, info), cfg, budget, events, staging,
                                       split_filter=split_filter)
+        if fmt == "tar" and path.name.lower().endswith(".tar"):
+            fh = open(path, "rb")  # noqa: SIM115 - owned by the tree, closed by the adapter
+            try:
+                tree = TarIndexTree(fh, budget, info)
+            except TarIndexTooLarge:
+                fh.close()
+            else:
+                return TreeDatasetAdapter(tree, cfg, budget, events, staging, split_filter=split_filter)
         if fmt == "tar":
             return TarStreamAdapter(lambda: open(path, "rb"), "", cfg, budget, events, staging, info,
                                     split_filter=split_filter)

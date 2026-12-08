@@ -16,6 +16,7 @@ from typing import IO, Any
 
 import pyarrow as pa
 import pyarrow.compute as pc
+import pyarrow.parquet as pq
 
 from datagate.config.loader import ResolvedConfig
 from datagate.connectors.filetree import (
@@ -46,6 +47,7 @@ from datagate.connectors.readers import (
     iter_jsonl,
     iter_parquet,
     parquet_summary,
+    plan_row_groups,
 )
 from datagate.connectors.remote.budget import Budget, MeteredReader, Staging
 from datagate.core.determinism import h64, hex_id
@@ -82,12 +84,20 @@ class TreeDatasetAdapter:
         self.files_scanned = 0
         self._plan: DatasetPlan | None = None
         self._role_cache: dict[tuple[str, ...], tuple[ColumnRoles, Modality]] = {}
+        self._parquet_files: dict[str, Any] = {}
+        self._rg_plan: dict[str, list[int]] | None = None
+        self._rg_known: set[str] = set()
 
     @property
     def info(self) -> TreeInfo:
         return self.tree.info
 
     def close(self) -> None:
+        for pf in self._parquet_files.values():
+            closer = getattr(pf, "close", None)
+            if closer is not None:
+                closer()
+        self._parquet_files.clear()
         self.tree.close()
 
     # -- planning -----------------------------------------------------------------------------
@@ -183,6 +193,7 @@ class TreeDatasetAdapter:
         quotas = self._quotas(split_names) if all(t.split for t in tasks) else None
         ordered = sorted(tasks, key=lambda t: (split_names.index(t.split) if t.split in split_names else 99, t.path))
         used: dict[str, int] = defaultdict(int)
+        self._plan_parquet(ordered, quotas)
         for task in ordered:
             if quotas and task.split and used[task.split] >= quotas[task.split]:
                 self.complete = False
@@ -212,6 +223,41 @@ class TreeDatasetAdapter:
             except (OSError, pa.ArrowException, ValueError, EOFError, tarfile.TarError) as exc:
                 self.events.emit("UNREADABLE_PATH", self._sid(task.path), f"could not read file: {exc}"[:300])
 
+    def _plan_parquet(self, tasks: list[FileTask], quotas: dict[str, int] | None) -> None:
+        """Bounded scans over Parquet: read every footer (a few KB each), then spread the sample quota over evenly
+        spaced row groups of all files in a split instead of reading the first file's leading rows."""
+        if self.budget.max_samples is None:
+            return
+        by_split: dict[str | None, list[FileTask]] = defaultdict(list)
+        for t in tasks:
+            if t.fmt == "parquet":
+                by_split[t.split].append(t)
+        plan: dict[str, list[int]] = {}
+        for split, group in by_split.items():
+            quota = quotas[split] if quotas and split in quotas else self.budget.samples_left
+            if quota is None:
+                continue
+            rgs: list[tuple[str, int, int]] = []
+            for t in group:
+                try:
+                    pf = pq.ParquetFile(self.tree.open_seekable(t.path))
+                except (OSError, pa.ArrowException, RemoteAccessError, BudgetExhausted) as exc:
+                    self.inferences.append(f"could not read Parquet footer of {t.path}: {exc}")
+                    continue
+                self._parquet_files[t.path] = pf
+                md = pf.metadata
+                rgs.extend((t.path, i, md.row_group(i).num_rows) for i in range(md.num_row_groups))
+            if sum(r for _, _, r in rgs) <= quota:
+                continue
+            self._rg_known.update(p for p, _, _ in rgs)
+            plan.update(plan_row_groups(rgs, quota))
+            files = len({p for p, _, _ in rgs})
+            self.inferences.append(
+                f"bounded Parquet scan{f' of {split}' if split else ''}: {sum(len(v) for v in plan.values())} of "
+                f"{len(rgs)} row groups across {files} file(s), evenly spaced")
+        if self._rg_known:
+            self._rg_plan = plan
+
     def _read_table_file(self, task: FileTask) -> Iterator[SampleChunk]:
         fmt = task.fmt
         base = fmt.split(".")[0]
@@ -232,11 +278,15 @@ class TreeDatasetAdapter:
                 ids = [f"{self._sid(task.path)}:{n}" for n in lines]
                 yield from self._table_to_chunks(table, task, ids)
         elif base == "parquet":
-            src = self.tree.open_seekable(task.path)
-            row = 0
-            for table in iter_parquet(src, chunk_size=self.chunk_size, budget=self.budget, path=task.path):
-                ids = [f"{self._sid(task.path)}:{row + i}" for i in range(table.num_rows)]
-                row += table.num_rows
+            pf: Any = self._parquet_files.pop(task.path, None) or self.tree.open_seekable(task.path)
+            planned = self._rg_plan.get(task.path) if self._rg_plan is not None else None
+            if self._rg_plan is not None and planned is None and task.path in self._rg_known:
+                if hasattr(pf, "close"):
+                    pf.close()
+                return  # bounded scan: no row group of this file was picked
+            for start, table in iter_parquet(pf, chunk_size=self.chunk_size, budget=self.budget, path=task.path,
+                                             row_groups=planned):
+                ids = [f"{self._sid(task.path)}:{start + i}" for i in range(table.num_rows)]
                 yield from self._table_to_chunks(table, task, ids)
             if self.budget.exhausted:
                 self.complete = False
