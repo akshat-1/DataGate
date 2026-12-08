@@ -7,18 +7,25 @@ import io
 import re
 from functools import partial
 from pathlib import PurePosixPath
-from typing import Any
+from typing import IO, Any, cast
 from urllib.parse import unquote, urlsplit
 
 from datagate.config.loader import ResolvedConfig
 from datagate.connectors.dataset import TarStreamAdapter, TreeDatasetAdapter
-from datagate.connectors.filetree import RemoteEntry, RemoteTree, TreeInfo, ZipTree
+from datagate.connectors.filetree import (
+    RemoteEntry,
+    RemoteTree,
+    TarIndexTooLarge,
+    TarIndexTree,
+    TreeInfo,
+    ZipTree,
+)
 from datagate.connectors.layout import file_format
 from datagate.connectors.remote.budget import Budget, Staging
 from datagate.connectors.remote.http_client import HttpClient
 from datagate.connectors.remote.remote_file import RemoteFile
 from datagate.connectors.remote.resolver import SourceSpec
-from datagate.core.errors import UnsupportedSource
+from datagate.core.errors import BudgetExhausted, UnsupportedSource
 from datagate.core.models import AccessMode
 from datagate.core.records import EventSink
 from datagate.core.scrub import scrub_url
@@ -101,6 +108,17 @@ def open_single_file(client: HttpClient, cfg: ResolvedConfig, budget: Budget, ev
             fileobj = open(tree.stage(name), "rb")  # noqa: SIM115 - handle outlives this scope; closed by its owner
         return TreeDatasetAdapter(ZipTree(fileobj, budget, info), cfg, budget, events, staging,
                                   split_filter=split_filter)
+    if fmt == "tar" and range_ok and name.lower().endswith(".tar"):
+        assert size is not None
+        try:
+            tree_idx = TarIndexTree(cast(IO[bytes], RemoteFile(client, url, size, name=name)), budget, info)
+        except (TarIndexTooLarge, BudgetExhausted):
+            tree_idx = None
+        if tree_idx is not None:
+            info.access_modes[name] = AccessMode.RANGE_READ
+            adapter = TreeDatasetAdapter(tree_idx, cfg, budget, events, staging, split_filter=split_filter)
+            adapter.inferences.append("layout: uncompressed tar indexed over Range requests")
+            return adapter
     if fmt == "tar":
         info.access_modes[name] = AccessMode.STREAM
         return TarStreamAdapter(partial(client.open_stream, url), "", cfg, budget, events, staging, info,

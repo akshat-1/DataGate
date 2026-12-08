@@ -131,7 +131,7 @@ class DatasetPlan:
         return order_splits(names)
 
 
-def plan_layout(entries: list[Entry], ds: DatasetConfig) -> DatasetPlan:
+def plan_layout(entries: list[Entry], ds: DatasetConfig, default_split: str = "train") -> DatasetPlan:
     problems = [e for e in entries if e.status != "ok"]
     ok = [e for e in entries if e.status == "ok"]
     forced: dict[str, str] = {}
@@ -162,7 +162,7 @@ def plan_layout(entries: list[Entry], ds: DatasetConfig) -> DatasetPlan:
         for e in by_fmt.get("arrow", []):
             parent = PurePosixPath(e.path).parent
             arrow_split = forced.get(e.path) or (canonical_split(parent.name) if str(parent) not in ("", ".")
-                                                 else "train")
+                                                 else default_split)
             plan.file_tasks.append(FileTask(e.path, "arrow", arrow_split, e.size))
         plan.inferences.append("layout: Hugging Face Arrow directory (save_to_disk)")
         return _drop_zero(plan)
@@ -176,7 +176,7 @@ def plan_layout(entries: list[Entry], ds: DatasetConfig) -> DatasetPlan:
     if images and len(images) >= len(tabular):
         plan = DatasetPlan(kind="image", problem_entries=problems)
         for e in images:
-            plan.sample_tasks.append(SampleFileTask(e.path, split_of(e.path) or "train", label_from_path(e.path),
+            plan.sample_tasks.append(SampleFileTask(e.path, split_of(e.path) or default_split, label_from_path(e.path),
                                                     e.size, "image"))
         n_labels = len({t.label for t in plan.sample_tasks if t.label})
         plan.inferences.append(f"layout: image folder, {len(images)} images, {n_labels} class folders")
@@ -206,7 +206,7 @@ def plan_layout(entries: list[Entry], ds: DatasetConfig) -> DatasetPlan:
     if texts:
         plan = DatasetPlan(kind="text_files", problem_entries=problems)
         for e in texts:
-            plan.sample_tasks.append(SampleFileTask(e.path, split_of(e.path) or "train", label_from_path(e.path),
+            plan.sample_tasks.append(SampleFileTask(e.path, split_of(e.path) or default_split, label_from_path(e.path),
                                                     e.size, "text"))
         plan.inferences.append(f"layout: text-file folder, {len(texts)} files")
         _note_splits(plan, [t.split for t in plan.sample_tasks], forced)

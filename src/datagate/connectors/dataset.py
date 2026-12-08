@@ -18,7 +18,15 @@ import pyarrow as pa
 import pyarrow.compute as pc
 
 from datagate.config.loader import ResolvedConfig
-from datagate.connectors.filetree import FileTree, LocalTree, TreeInfo, ZipTree, unsafe_member
+from datagate.connectors.filetree import (
+    FileTree,
+    LocalTree,
+    TarIndexTooLarge,
+    TarIndexTree,
+    TreeInfo,
+    ZipTree,
+    unsafe_member,
+)
 from datagate.connectors.layout import (
     DatasetPlan,
     FileTask,
@@ -40,7 +48,7 @@ from datagate.connectors.readers import (
     parquet_summary,
 )
 from datagate.connectors.remote.budget import Budget, MeteredReader, Staging
-from datagate.core.determinism import hex_id
+from datagate.core.determinism import h64, hex_id
 from datagate.core.errors import BudgetExhausted, MemberTooLarge, RemoteAccessError
 from datagate.core.models import DatasetManifest, ManifestFile
 from datagate.core.records import ColumnRoles, EventSink, Modality, PayloadRef, SampleChunk
@@ -55,8 +63,10 @@ class _Stop(Exception):
 
 class TreeDatasetAdapter:
     def __init__(self, tree: FileTree, cfg: ResolvedConfig, budget: Budget, events: EventSink,
-                 staging: Staging, *, split_filter: list[str] | None = None, id_prefix: str = "") -> None:
+                 staging: Staging, *, split_filter: list[str] | None = None, id_prefix: str = "",
+                 default_split: str = "train") -> None:
         self.tree = tree
+        self.default_split = default_split
         self.cfg = cfg
         self.budget = budget
         self.events = events
@@ -84,7 +94,7 @@ class TreeDatasetAdapter:
     def plan(self) -> DatasetPlan:
         if self._plan is not None:
             return self._plan
-        plan = plan_layout(self.tree.walk(), self.cfg.raw.dataset)
+        plan = plan_layout(self.tree.walk(), self.cfg.raw.dataset, self.default_split)
         for e in plan.problem_entries:
             self.events.emit("UNREADABLE_PATH", self._sid(e.path), e.error or e.status)
         for e in plan.zero_byte:
@@ -256,7 +266,7 @@ class TreeDatasetAdapter:
             yield self._make_chunk(table, task.split, task.path, roles, modality, ids)
             return
         if roles.split is None:
-            yield self._make_chunk(table, "train", task.path, roles, modality, ids)
+            yield self._make_chunk(table, self.default_split, task.path, roles, modality, ids)
             return
         col = pc.cast(table.column(roles.split), pa.string())
         values = [canonical_split(v) if v is not None else "unassigned" for v in col.to_pylist()]
@@ -305,14 +315,23 @@ class TreeDatasetAdapter:
         for split in splits:
             split_tasks = [t for t in tasks if t.split == split]
             if bounded:
-                split_tasks = _interleave_by_label(split_tasks)
+                split_tasks = _interleave_by_label(split_tasks, self.cfg.raw.seed)
             if quotas and len(split_tasks) > quotas[split]:
                 split_tasks = split_tasks[: quotas[split]]
                 self.complete = False
             kind = split_tasks[0].kind if split_tasks else "image"
             step = IMAGE_CHUNK if kind == "image" else self.chunk_size
-            for off in range(0, len(split_tasks), step):
-                batch = split_tasks[off: off + step]
+            off = 0
+            while off < len(split_tasks):
+                left = self.budget.samples_left
+                if left is not None and left <= 0:
+                    self.complete = False
+                    raise _Stop()
+                batch = split_tasks[off: off + (step if left is None else min(step, left))]
+                off += len(batch)
+                prefetch = getattr(self.tree, "prefetch", None)
+                if prefetch is not None and self.info.is_remote:
+                    prefetch([t.path for t in batch])
                 self.files_scanned += len(batch)
                 chunk = self._files_chunk(batch, split, kind, any_label)
                 taken = self._take(chunk)
@@ -355,15 +374,44 @@ class TreeDatasetAdapter:
                                         is_remote=self.info.is_remote, access_modes=self.info.access_modes)
                     sub = TreeDatasetAdapter(ZipTree(fileobj, self.budget, sub_info), self.cfg, self.budget,
                                              self.events, self.staging, split_filter=self.split_filter,
-                                             id_prefix=f"{self._sid(task.path)}!")
+                                             id_prefix=f"{self._sid(task.path)}!",
+                                             default_split=self._archive_split(task.path))
                     yield from self._delegate(sub)
                 finally:
                     fileobj.close()
             else:
+                indexed = self._tar_index(task)
+                if indexed is not None:
+                    yield from self._delegate(indexed)
+                    continue
                 tar = TarStreamAdapter(partial(self.tree.open, task.path), f"{self._sid(task.path)}!", self.cfg,
                                        self.budget, self.events, self.staging, self.info,
-                                       split_filter=self.split_filter)
+                                       split_filter=self.split_filter, default_split=self._archive_split(task.path))
                 yield from self._delegate(tar)
+
+    def _tar_index(self, task: FileTask) -> TreeDatasetAdapter | None:
+        """Plain (uncompressed) tar with random access -> indexed tree, so bounded scans can stratify."""
+        if not task.path.lower().endswith(".tar"):
+            return None
+        if self.info.is_remote and not getattr(self.tree, "range_ok", lambda p: False)(task.path):
+            return None
+        handle = self.tree.open_seekable(task.path)
+        fileobj: Any = open(handle, "rb") if isinstance(handle, str) else handle  # noqa: SIM115 - owned by the tree
+        sub_info = TreeInfo(provider=self.info.provider, display=f"{self.info.display}!{task.path}",
+                            is_remote=self.info.is_remote, access_modes=self.info.access_modes)
+        try:
+            tree = TarIndexTree(fileobj, self.budget, sub_info)
+        except TarIndexTooLarge as exc:
+            fileobj.close()
+            self.inferences.append(f"{task.path}: tar read as a stream ({exc})")
+            return None
+        return TreeDatasetAdapter(tree, self.cfg, self.budget, self.events, self.staging,
+                                  split_filter=self.split_filter, id_prefix=f"{self._sid(task.path)}!",
+                                  default_split=self._archive_split(task.path))
+
+    def _archive_split(self, path: str) -> str:
+        """Members without split tokens inherit the archive's own split (`test.zip`) or this adapter's."""
+        return split_from_path(path) or self.default_split
 
     def _delegate(self, sub: Any) -> Iterator[SampleChunk]:
         yield from sub.iter_chunks()
@@ -379,8 +427,10 @@ class TarStreamAdapter:
     """Sequential tar(.gz/.bz2/.xz) reader: images/text processed in-stream, tables spooled to staging."""
 
     def __init__(self, opener: Any, id_prefix: str, cfg: ResolvedConfig, budget: Budget, events: EventSink,
-                 staging: Staging, info: TreeInfo, *, split_filter: list[str] | None = None) -> None:
+                 staging: Staging, info: TreeInfo, *, split_filter: list[str] | None = None,
+                 default_split: str | None = None) -> None:
         self.opener = opener
+        self.default_split = default_split or "train"
         self.id_prefix = id_prefix
         self.cfg = cfg
         self.budget = budget
@@ -413,7 +463,7 @@ class TarStreamAdapter:
                     fmt = file_format(name)
                     if fmt is None or fmt in ("zip", "tar"):
                         continue
-                    split = split_from_path(name) or "train"
+                    split = split_from_path(name) or self.default_split
                     if self.split_filter and split not in self.split_filter:
                         continue
                     try:
@@ -462,7 +512,8 @@ class TarStreamAdapter:
             return
         if spooled and self.modality is None and self.complete:
             sub = TreeDatasetAdapter(LocalTree(spool_root), self.cfg, self.budget, self.events, self.staging,
-                                     split_filter=self.split_filter, id_prefix=self.id_prefix)
+                                     split_filter=self.split_filter, id_prefix=self.id_prefix,
+                                     default_split=self.default_split)
             yield from sub.iter_chunks()
             self.inferences.extend(sub.inferences)
             self.roles, self.modality = sub.roles, sub.modality
@@ -504,10 +555,11 @@ def zlib_error() -> type[Exception]:
     return zlib.error
 
 
-def _interleave_by_label(tasks: list[SampleFileTask]) -> list[SampleFileTask]:
-    """Round-robin across class folders so bounded scans see every class early."""
+def _interleave_by_label(tasks: list[SampleFileTask], seed: int = 0) -> list[SampleFileTask]:
+    """Round-robin across class folders so bounded scans see every class early. Within a class the order is a
+    seeded hash of the path, so a bounded sample is not biased towards alphabetically early files."""
     by_label: dict[str, list[SampleFileTask]] = defaultdict(list)
-    for t in tasks:
+    for t in sorted(tasks, key=lambda t: h64(t.path, seed=seed)):
         by_label[t.label or ""].append(t)
     queues = [by_label[k] for k in sorted(by_label)]
     out: list[SampleFileTask] = []

@@ -88,3 +88,31 @@ class RemoteFile(io.RawIOBase):
             _, old = self._segments.popitem(last=False)
             self._cached -= len(old)
         return pos, data
+
+    # planned reads ----------------------------------------------------------------------------
+    def prefetch(self, spans: list[tuple[int, int]], *, max_gap: int = 64 * 1024,
+                 max_request: int = 8 * 1024 * 1024) -> int:
+        """Fetch byte spans [start, end) in few requests: sort, merge gaps < max_gap, cap each request.
+
+        Returns the number of requests made. Segments land in the cache, so later reads cost nothing.
+        """
+        spans = sorted((max(0, s), min(self.size, e)) for s, e in spans if e > s)
+        merged: list[list[int]] = []
+        for s, e in spans:
+            if merged and s - merged[-1][1] <= max_gap and e - merged[-1][0] <= max_request:
+                merged[-1][1] = max(merged[-1][1], e)
+            else:
+                merged.append([s, e])
+        requests = 0
+        for s, e in merged:
+            covered_start, seg = self._find(s)
+            if seg is not None and covered_start + len(seg) >= e:
+                continue
+            data = self._client.fetch_range(self.url, s, e - 1)
+            requests += 1
+            self._segments[s] = data
+            self._cached += len(data)
+        while self._cached > self.cache_bytes and len(self._segments) > 1:
+            _, old = self._segments.popitem(last=False)
+            self._cached -= len(old)
+        return requests

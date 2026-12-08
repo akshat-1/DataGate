@@ -9,6 +9,7 @@ import io
 import os
 import shutil
 import stat
+import tarfile
 import zipfile
 from abc import ABC, abstractmethod
 from collections.abc import Callable
@@ -173,6 +174,110 @@ class ZipTree(FileTree):
     def open_seekable(self, path: str) -> IO[bytes] | str:
         with self.open(path) as fh:
             return io.BytesIO(fh.read())
+
+    def prefetch(self, paths: list[str]) -> None:
+        """Warm a RemoteFile cache with the members about to be read (coalesced Range requests)."""
+        fetch = getattr(self._fileobj, "prefetch", None)
+        if fetch is None:
+            return
+        spans = []
+        for p in paths:
+            zi = self._infos.get(p)
+            if zi is not None:
+                start = zi.header_offset
+                spans.append((start, start + 30 + len(zi.orig_filename.encode()) + len(zi.extra) + 1024
+                              + zi.compress_size))
+        _prefetch_in_groups(fetch, spans, getattr(self._fileobj, "cache_bytes", 32 << 20))
+
+
+TAR_INDEX_MAX_MEMBERS = 50_000
+
+
+class TarIndexTree(FileTree):
+    """Uncompressed TAR over a seekable file object: index the headers (seeking past member data), then read
+    only the members a bounded scan picks. Over HTTP the index costs one small Range read per member."""
+
+    def __init__(self, fileobj: IO[bytes], budget: Budget, info: TreeInfo, *,
+                 max_members: int = TAR_INDEX_MAX_MEMBERS) -> None:
+        self.budget = budget
+        self.info = info
+        self._fileobj = fileobj
+        saved = getattr(fileobj, "min_fetch", None)
+        if saved is not None:
+            fileobj.min_fetch = 1024  # type: ignore[attr-defined]  # header + tarfile's 1-byte EOF probe before it
+        try:
+            self._tf = tarfile.open(fileobj=fileobj, mode="r:")  # noqa: SIM115 - closed in close()
+            self._members: dict[str, tarfile.TarInfo] = {}
+            for m in self._tf:
+                if len(self._members) >= max_members:
+                    raise TarIndexTooLarge(f"more than {max_members} members")
+                if m.isfile():
+                    self._members[m.name] = m
+        except tarfile.TarError as exc:
+            raise TarIndexTooLarge(f"not an indexable tar: {exc}") from exc
+        finally:
+            if saved is not None:
+                fileobj.min_fetch = saved  # type: ignore[attr-defined]
+        self._tf.members = []  # type: ignore[attr-defined]  # the index lives in self._members
+
+    def close(self) -> None:
+        self._tf.close()
+        self._fileobj.close()
+
+    def walk(self) -> list[Entry]:
+        out = []
+        for name, m in sorted(self._members.items()):
+            if _unsafe_member(name):
+                out.append(Entry(name, m.size, "unreadable", "unsafe member path"))
+            else:
+                out.append(Entry(name, m.size))
+        return out
+
+    def open(self, path: str) -> IO[bytes]:
+        m = self._members[path]
+        self.budget.check_member(path, m.size)
+        raw = self._tf.extractfile(m)
+        if raw is None:
+            raise OSError(f"cannot read tar member {path}")
+        return io.BufferedReader(MeteredReader(raw, path, self.budget.max_member_bytes))
+
+    def open_seekable(self, path: str) -> IO[bytes] | str:
+        with self.open(path) as fh:
+            return io.BytesIO(fh.read())
+
+    def prefetch(self, paths: list[str]) -> None:
+        fetch = getattr(self._fileobj, "prefetch", None)
+        if fetch is None:
+            return
+        spans = [(m.offset_data, m.offset_data + m.size) for m in (self._members.get(p) for p in paths) if m]
+        _prefetch_in_groups(fetch, spans, getattr(self._fileobj, "cache_bytes", 32 << 20))
+
+
+class TarIndexTooLarge(Exception):
+    """The tar cannot (or should not) be indexed; callers fall back to a sequential stream."""
+
+
+def _prefetch_in_groups(fetch: Callable[..., int], spans: list[tuple[int, int]],
+                        cache_bytes: int) -> None:
+    """Prefetch in groups that fit half the cache, so earlier members are not evicted before they are read.
+
+    Gaps are bridged only up to the typical member size (at most 64 KiB): merging trades a few unwanted bytes
+    for fewer requests, but with small members a 64 KiB bridge would pull in most of the archive."""
+    if not spans:
+        return
+    avg = sum(e - s for s, e in spans) // len(spans)
+    gap = min(64 * 1024, max(4096, avg))
+    budget = max(1, cache_bytes // 2)
+    group: list[tuple[int, int]] = []
+    used = 0
+    for s, e in spans:
+        if group and used + (e - s) > budget:
+            fetch(group, max_gap=gap)
+            group, used = [], 0
+        group.append((s, e))
+        used += e - s
+    if group:
+        fetch(group, max_gap=gap)
 
 
 @dataclass
