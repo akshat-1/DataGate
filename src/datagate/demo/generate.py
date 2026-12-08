@@ -123,8 +123,11 @@ def make_text(root: Path, seed: int = 0, *, buggy: bool = True, rows: int = 120)
 
 
 def make_all(root: Path, seed: int = 0, *, buggy: bool = True) -> dict[str, Path]:
+    from datagate.demo.leakage import make_all_leakage
+
     return {
         "tabular": make_tabular(root / "tabular", seed, buggy=buggy),
         "images": make_images(root / "images", seed, buggy=buggy),
         "text": make_text(root / "text", seed, buggy=buggy),
+        **make_all_leakage(root, seed, buggy=buggy),
     }

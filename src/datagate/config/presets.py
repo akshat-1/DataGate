@@ -17,6 +17,27 @@ BASE_THRESHOLDS: dict[str, float] = {
     "max_distinct_tracked": 10_000,
     "mixed_mode_min_minority": 1,
     "probe_batches": 10,
+    # leakage
+    "near_dup_image_hamming": 6,
+    "near_dup_text_jaccard": 0.8,
+    "text_min_chars": 40,
+    "short_text_chars": 20,
+    "short_text_tokens": 4,
+    "float_decimals": 6,
+    "hot_bucket_limit": 1000,
+    "temporal_high_ratio": 0.01,
+    "temporal_min_parse_ratio": 0.95,
+    "group_critical_ratio": 0.10,
+    # distribution
+    "imbalance_ratio": 20,
+    "label_shift_warn": 0.15,
+    "label_shift_high": 0.30,
+    "min_eval_for_shift": 30,
+    "shortcut_purity": 0.95,
+    "shortcut_coverage": 0.8,
+    "shortcut_min_support": 20,
+    "shortcut_cramers_v_high": 0.5,
+    "shortcut_min_samples": 50,
 }
 
 PRESETS: dict[str, dict[str, Any]] = {
@@ -38,7 +59,8 @@ PRESETS: dict[str, dict[str, Any]] = {
                    "code_static", "probe"},
         "fail_on": Severity.HIGH,
         "remote": {"max_samples": 20_000, "max_download_mb": 500},
-        "thresholds": {"extreme_aspect_ratio": 4.0, "probe_batches": 20},
+        "thresholds": {"extreme_aspect_ratio": 4.0, "probe_batches": 20, "near_dup_image_hamming": 8,
+                       "near_dup_text_jaccard": 0.7, "imbalance_ratio": 10, "shortcut_purity": 0.90},
     },
 }
 

@@ -30,7 +30,6 @@ def test_strict_preset_fails_on_high(tab):
 @pytest.mark.parametrize("args", [
     ["audit", "/definitely/not/here"],
     ["audit", "s3://bucket/key"],
-    ["audit", "https://www.kaggle.com/datasets/a/b"],
     ["audit", ".", "--preset", "nope"],
     ["audit", ".", "--out", "report.txt"],
     ["audit", ".", "--inspect-only", "--full-stream"],
@@ -40,6 +39,11 @@ def test_strict_preset_fails_on_high(tab):
 def test_usage_errors_exit_2(args, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     assert main(args) == 2
+
+
+def test_kaggle_without_credentials_exits_3(capsys):
+    assert main(["audit", "https://www.kaggle.com/datasets/a/b"]) == 3
+    assert "kaggle.json" in capsys.readouterr().err
 
 
 def test_doctor_and_version(capsys):

@@ -59,3 +59,26 @@ def test_hf_remote_files_filter(hf, cfg_factory):
     mount_hf_dataset(hf, "org/multi", {"a/train.csv": b"x,label\n1,a\n", "b/train.csv": b"x,label\n1,a\n2,b\n"})
     report = run_audit("hf://datasets/org/multi", cfg_factory(remote={"files": ["b/*"]}))
     assert report.dataset.total_samples == 2
+
+
+def test_hf_streamed_leakage_is_marked_estimated_when_bounded(hf, cfg_factory):
+    import json
+
+    import numpy as np
+
+    from datagate.demo.leakage import paragraph, vocabulary
+
+    rng = np.random.RandomState(0)
+    vocab = vocabulary()
+    train = [{"text": paragraph(rng, vocab, 60), "label": i % 2} for i in range(300)]
+    test = [{"text": paragraph(rng, vocab, 60), "label": i % 2} for i in range(60)]
+    test[3] = dict(train[10])
+    files = {name: "".join(json.dumps(r) + "\n" for r in rows).encode()
+             for name, rows in (("train.jsonl", train), ("test.jsonl", test))}
+    mount_hf_dataset(hf, "org/leaky", files)
+    full = run_audit("hf://datasets/org/leaky", cfg_factory())
+    dup = next(f for f in full.findings if f.rule_code == "EXACT_DUP_CROSS_SPLIT")
+    assert dup.confidence_basis.value == "exact_observed"
+    bounded = run_audit("hf://datasets/org/leaky", cfg_factory(remote={"max_samples": 200}))
+    dup = next(f for f in bounded.findings if f.rule_code == "EXACT_DUP_CROSS_SPLIT")
+    assert dup.confidence_basis.value == "bounded_estimate"

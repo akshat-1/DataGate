@@ -11,6 +11,7 @@ import shutil
 import stat
 import zipfile
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Any, cast
@@ -184,17 +185,27 @@ class RemoteEntry:
 class RemoteTree(FileTree):
     """Flat list of remote files (HTTP / HF / Kaggle / Drive) opened via Range reads or streams."""
 
-    def __init__(self, client: Any, entries: list[RemoteEntry], staging: Staging, info: TreeInfo) -> None:
+    def __init__(self, client: Any, entries: list[RemoteEntry], staging: Staging, info: TreeInfo,
+                 resolver: Callable[[RemoteEntry], None] | None = None) -> None:
         self.client = client
         self.staging = staging
         self.info = info
         self._entries = {e.path: e for e in entries}
+        self._resolver = resolver  # lazily turns a listing URL into a direct download URL (Drive, Kaggle)
+        self._resolved: set[str] = set()
+
+    def _get(self, path: str) -> RemoteEntry:
+        entry = self._entries[path]
+        if self._resolver is not None and path not in self._resolved:
+            self._resolver(entry)
+            self._resolved.add(path)
+        return entry
 
     def walk(self) -> list[Entry]:
         return [Entry(e.path, e.size) for e in sorted(self._entries.values(), key=lambda e: e.path)]
 
     def url_of(self, path: str) -> str:
-        return self._entries[path].url
+        return self._get(path).url
 
     def _size(self, entry: RemoteEntry) -> int | None:
         if entry.size is None:
@@ -202,7 +213,7 @@ class RemoteTree(FileTree):
         return entry.size
 
     def range_ok(self, path: str) -> bool:
-        entry = self._entries[path]
+        entry = self._get(path)
         ok = self._size(entry) is not None and self.client.supports_range(entry.url)
         if not ok:
             self.info.range_supported = False
@@ -213,7 +224,7 @@ class RemoteTree(FileTree):
     def open(self, path: str) -> IO[bytes]:
         from datagate.connectors.remote.remote_file import RemoteFile
 
-        entry = self._entries[path]
+        entry = self._get(path)
         if self.range_ok(path):
             self.info.access_modes.setdefault(path, AccessMode.RANGE_READ)
             assert entry.size is not None
@@ -225,7 +236,7 @@ class RemoteTree(FileTree):
     def open_seekable(self, path: str) -> IO[bytes] | str:
         from datagate.connectors.remote.remote_file import RemoteFile
 
-        entry = self._entries[path]
+        entry = self._get(path)
         if self.range_ok(path):
             self.info.access_modes[path] = AccessMode.RANGE_READ
             assert entry.size is not None
@@ -234,7 +245,7 @@ class RemoteTree(FileTree):
 
     def stage(self, path: str) -> str:
         """Bounded ephemeral download for hosts without Range support."""
-        entry = self._entries[path]
+        entry = self._get(path)
         size = self._size(entry)
         remaining = self.client.budget.remaining_bytes
         if size is not None and remaining is not None and size > remaining:

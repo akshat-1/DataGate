@@ -3,9 +3,13 @@
 DataGate is a local-first, CPU-only **pre-flight auditor for ML datasets**. Point it at a local folder or a
 remote dataset link and it catches silent data problems before you spend GPU hours on a training run.
 
-> **Status: Phase 1 of the MVP.** Integrity and schema checks are done, plus local and remote streaming
-> (HTTP and Hugging Face) and the reporting layer. Kaggle and Google Drive connectors, leakage detection,
-> and the code linter / DataLoader probe arrive in Phases 2–3 (see [PLAN.md](PLAN.md) and
+> **Status: Phase 2 of the MVP.** Done so far:
+> - ingestion: local files and remote streaming from HTTP, Hugging Face, Kaggle and Google Drive
+> - checks: integrity and schema, leakage (exact and near duplicates, temporal, group), label distribution
+>   and shortcuts
+> - reporting
+>
+> The pipeline-code linter and the DataGate probe arrive in Phase 3 (see [PLAN.md](PLAN.md) and
 > [PROGRESS.md](PROGRESS.md)).
 
 ## Install
@@ -28,7 +32,27 @@ datagate audit hf://datasets/org/name --inspect-only          # manifest, sizes,
 datagate audit https://huggingface.co/datasets/org/name --max-samples 20000 --max-download-mb 500
 datagate audit https://example.com/train.parquet --remote-files "*.parquet"
 datagate audit https://example.com/data.tar.gz --full-stream  # exact scan (archive guards stay on)
+datagate audit https://www.kaggle.com/datasets/owner/slug      # or kaggle.com/competitions/<name>
+datagate audit https://drive.google.com/drive/folders/<id>     # shared files, folders and Sheets
 ```
+
+What the checks catch, beyond file integrity:
+
+- **leakage across splits:**
+  - exact duplicates: content hashes, plus normalized feature rows for tabular data
+  - near-duplicate images: perceptual hashes, so resized or re-encoded copies match
+  - near-duplicate texts: MinHash, so lightly edited copies match
+  - identical samples with conflicting labels
+  - evaluation rows timestamped inside the training period (checked per series for time series)
+  - overlapping time windows
+  - the same user, patient or document in more than one split
+- **label distribution:** class imbalance, labels that occur only in evaluation splits, train classes missing
+  from evaluation, and label shift between splits.
+- **spurious shortcuts:** resolution, colour mode, file type, file size, text length or file-name patterns
+  that predict the label.
+
+Matching uses multi-index hashing and LSH bands, so it does not compare every pair. It also skips very
+common hash buckets, such as blank images.
 
 Splits come from file and folder names (`train`/`val`/`test` and synonyms), from a `split` column, or from
 `.datagate.yaml`. Labels, text, ids, groups and timestamps are inferred from column names. Override any of
@@ -41,7 +65,7 @@ Every remote report carries a **Scan Coverage Badge** (`Remote Full Stream`, `Re
 
 | preset | checks | remote caps | fails on |
 |---|---|---|---|
-| `quick` | integrity, schema, exact dups | 5k samples / 100 MB | CRITICAL |
+| `quick` | integrity, schema, exact duplicates | 5k samples / 100 MB | CRITICAL |
 | `standard` (default) | everything enabled | 20k / 500 MB | CRITICAL |
 | `strict` | everything, with tighter thresholds | 20k / 500 MB | HIGH |
 
@@ -60,9 +84,17 @@ gated, private, rate-limited) · `4` internal error · `130` interrupted (temp f
 
 ## Credentials
 
-Credentials are read only from standard locations: `HF_TOKEN` (or `~/.cache/huggingface/token`) and
-`KAGGLE_USERNAME`/`KAGGLE_KEY` (or `~/.kaggle/kaggle.json`). They are never accepted as flags, and they
-are scrubbed from every log and report. Query-string secrets in URLs are redacted too.
+Credentials are read only from standard locations:
+
+- `HF_TOKEN` (or `~/.cache/huggingface/token`)
+- `KAGGLE_USERNAME`/`KAGGLE_KEY` (or `~/.kaggle/kaggle.json`)
+- `GOOGLE_API_KEY`, which is optional and only used to list Drive folders with file sizes
+
+They are never accepted as flags, and they are scrubbed from every log and report. Query-string secrets in
+URLs, such as signed download URLs, are redacted too.
+
+Credentials are sent only to their own provider's API host. Redirects to storage hosts (signed URLs) are
+followed without them. Google Drive files must be shared as "Anyone with the link".
 
 ## Development
 

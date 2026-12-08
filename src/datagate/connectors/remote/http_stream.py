@@ -64,32 +64,39 @@ def open_http(spec: SourceSpec, cfg: ResolvedConfig, budget: Budget, events: Eve
               client: HttpClient, split_filter: list[str] | None = None) -> Any:
     assert spec.url
     head = client.head(spec.url)
-    url = head.final_url or spec.url
-    name = filename_for(url, head.content_disposition)
+    return open_single_file(client, cfg, budget, events, staging, split_filter, provider="http",
+                            display=scrub_url(spec.url), url=head.final_url or spec.url,
+                            name=filename_for(head.final_url or spec.url, head.content_disposition),
+                            size=head.size, content_type=head.content_type, accept_ranges=head.accept_ranges)
+
+
+def open_single_file(client: HttpClient, cfg: ResolvedConfig, budget: Budget, events: EventSink, staging: Staging,
+                     split_filter: list[str] | None, *, provider: str, display: str, url: str, name: str,
+                     size: int | None, content_type: str | None, accept_ranges: bool) -> Any:
+    """Adapter for one remote file: tabular streams/range reads, ZIP via central directory, TAR streams."""
     fmt = file_format(name)
     if fmt in (None, "image", "text"):
-        ct = (head.content_type or "").split(";")[0].strip().lower()
+        ct = (content_type or "").split(";")[0].strip().lower()
         fmt = _CT_FORMATS.get(ct, fmt)
-    if not head.accept_ranges:
+    if not accept_ranges:
         client.note_range(url, False)  # don't probe: a probe GET would make the host push the whole body
-    range_ok = head.size is not None and client.supports_range(url)
-    if fmt in (None, "image", "text") and range_ok and head.size:
-        fmt = sniff_magic(client.fetch_range(url, 0, min(1023, head.size - 1))) or fmt
+    range_ok = size is not None and client.supports_range(url)
+    if fmt in (None, "image", "text") and range_ok and size:
+        fmt = sniff_magic(client.fetch_range(url, 0, min(1023, size - 1))) or fmt
     if fmt in (None, "image", "text"):
         raise UnsupportedSource(
-            f"cannot tell the data format of {scrub_url(spec.url)} (name '{name}', type '{head.content_type}')",
+            f"cannot tell the data format of {display} (name '{name}', type '{content_type}')",
             hint="link directly to a .csv/.tsv/.jsonl/.parquet/.zip/.tar(.gz) file",
         )
     if file_format(name) != fmt:
         name = f"{PurePosixPath(name).stem or 'data'}.{fmt}"
-    info = TreeInfo(provider="http", display=scrub_url(spec.url), is_remote=True, total_bytes=head.size,
-                    range_supported=range_ok)
-    tree = RemoteTree(client, [RemoteEntry(name, url, head.size)], staging, info)
+    info = TreeInfo(provider=provider, display=display, is_remote=True, total_bytes=size, range_supported=range_ok)
+    tree = RemoteTree(client, [RemoteEntry(name, url, size)], staging, info)
     if fmt == "zip":
         if range_ok:
-            assert head.size is not None
+            assert size is not None
             info.access_modes[name] = AccessMode.RANGE_READ
-            fileobj: Any = RemoteFile(client, url, head.size, name=name)
+            fileobj: Any = RemoteFile(client, url, size, name=name)
         else:
             fileobj = open(tree.stage(name), "rb")  # noqa: SIM115 - handle outlives this scope; closed by its owner
         return TreeDatasetAdapter(ZipTree(fileobj, budget, info), cfg, budget, events, staging,

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from datagate.core.models import Category, Severity
 
-INFO, WARN, HIGH = Severity.INFO, Severity.WARN, Severity.HIGH
+INFO, WARN, HIGH, CRIT = Severity.INFO, Severity.WARN, Severity.HIGH, Severity.CRITICAL
 
 
 @dataclass(frozen=True)
@@ -27,6 +27,7 @@ def _r(code: str, category: Category, severity: Severity, title: str, descriptio
 
 
 INT, REM = Category.INTEGRITY, Category.REMOTE_COVERAGE
+LEAK, DIST = Category.LEAKAGE, Category.DISTRIBUTION
 
 # ---- integrity -------------------------------------------------------------------------------
 _r("ZERO_BYTE_FILE", INT, WARN, "Zero-byte file", "A dataset file is empty (0 bytes).",
@@ -89,10 +90,67 @@ _r("IMAGE_SHAPE_DRIFT", INT, WARN, "Image mode / channel drift across splits",
    "The dominant image color mode differs between splits.",
    "Apply the same color conversion to every split.")
 
+# ---- leakage ---------------------------------------------------------------------------------
+_r("EXACT_DUP_WITHIN_SPLIT", LEAK, WARN, "Exact duplicates within a split",
+   "Identical samples appear more than once inside the same split, over-weighting them in training/eval.",
+   "Deduplicate within each split (keep one copy per content hash).")
+_r("EXACT_DUP_CROSS_SPLIT", LEAK, HIGH, "Exact duplicates across splits",
+   "Identical samples appear in both the training split and an evaluation split, inflating eval metrics.",
+   "Remove the duplicated samples from the evaluation split (or re-split by content hash).")
+_r("CONFLICTING_LABEL_DUP", LEAK, CRIT, "Identical samples with conflicting labels",
+   "The same content appears with different labels, which is label noise the model cannot learn.",
+   "Review the conflicting samples, keep the correct label, and drop the rest.")
+_r("REPEATED_SHORT_TEXT", LEAK, INFO, "Repeated short texts",
+   "Very short texts (e.g. 'yes', 'ok', template answers) repeat across samples/splits; usually benign.",
+   "No action needed unless these short texts are meant to be unique samples.")
+_r("NEAR_DUP_IMAGE_CROSS_SPLIT", LEAK, HIGH, "Near-duplicate images across splits",
+   "Resized, re-encoded or lightly edited copies of training images appear in an evaluation split.",
+   "Remove the near-duplicates from the evaluation split, or re-split by perceptual-hash cluster.")
+_r("NEAR_DUP_TEXT_CROSS_SPLIT", LEAK, HIGH, "Near-duplicate texts across splits",
+   "Slightly edited copies of training texts (high shingle overlap) appear in an evaluation split.",
+   "Remove the near-duplicates from the evaluation split, or re-split by MinHash cluster.")
+_r("TABULAR_ROW_DUP_CROSS_SPLIT", LEAK, HIGH, "Duplicated records across splits",
+   "Rows with identical (normalized) feature values, ignoring id columns, appear in train and eval splits.",
+   "Drop the duplicated records from the evaluation split or split by a stable record key.")
+_r("NEAR_DUP_HOT_BUCKET", LEAK, INFO, "Very common perceptual hashes skipped",
+   "Some perceptual-hash buckets were extremely common (e.g. blank images) and were skipped for speed.",
+   "Inspect blank/constant images; they are usually placeholders.")
+_r("TEMPORAL_OVERLAP", LEAK, HIGH, "Temporal leakage across splits",
+   "Evaluation samples are timestamped inside or before the training window, so the model sees the future.",
+   "Split chronologically: every eval timestamp should be after the last training timestamp.")
+_r("TEMPORAL_WINDOW_OVERLAP", LEAK, HIGH, "Overlapping time windows across splits",
+   "Evaluation time windows overlap training windows (common with sliding-window datasets).",
+   "Add a gap (embargo) between train and eval windows so no time range is shared.")
+_r("GROUP_OVERLAP", LEAK, HIGH, "Group / entity leakage across splits",
+   "The same entity (user, patient, document, device, source) appears in both train and eval splits.",
+   "Split by group (e.g. GroupShuffleSplit / GroupKFold) so each entity lives in exactly one split.")
+
+# ---- distribution ----------------------------------------------------------------------------
+_r("CLASS_IMBALANCE", DIST, WARN, "Severe class imbalance",
+   "The most common class vastly outnumbers the rarest class.",
+   "Use stratified splits, class weights or resampling, and report per-class / balanced metrics.")
+_r("UNSEEN_EVAL_LABEL", DIST, HIGH, "Labels present only in evaluation splits",
+   "Evaluation splits contain classes that never appear in training.",
+   "Fix the split (stratify by label) or remove the classes the model cannot have learned.")
+_r("MISSING_EVAL_LABEL", DIST, WARN, "Training classes missing from evaluation",
+   "Some training classes never appear in an evaluation split, so they are never measured.",
+   "Stratify the split by label so every class is evaluated.")
+_r("LABEL_SHIFT", DIST, WARN, "Label distribution shift between splits",
+   "The label distribution of an evaluation split differs strongly from training.",
+   "Stratify by label, or confirm the shift is intended (and report per-class metrics).")
+_r("SPURIOUS_SHORTCUT", DIST, HIGH, "Spurious metadata shortcut",
+   "A non-semantic attribute (resolution, color mode, file type, length, filename pattern) almost "
+   "perfectly predicts the label, so a model can learn the shortcut instead of the content.",
+   "Normalize the attribute across classes (resize, convert mode, re-encode) or rebalance its values.")
+
 # ---- remote coverage -------------------------------------------------------------------------
 _r("REMOTE_BOUNDED_SCAN", REM, INFO, "Remote scan was bounded",
    "Only part of the remote dataset was scanned; ratios are estimates from the sampled portion.",
    "Re-run with --full-stream (or larger --max-samples/--max-download-mb) for exact results.")
+_r("REMOTE_SAMPLING_SKEW", REM, WARN, "Bounded remote sample looks skewed",
+   "The bounded remote scan saw suspiciously few classes/splits or long same-label runs (typical of "
+   "sorted archives), so findings may not represent the full dataset.",
+   "Re-run with --remote-files to target specific files, a larger --max-samples, or --full-stream.")
 _r("REMOTE_RANGE_UNSUPPORTED", REM, INFO, "Remote host does not support Range requests",
    "The host ignored HTTP Range requests, so files were streamed sequentially or staged.",
    "Prefer a host/mirror that supports Range requests for faster, smaller partial reads.")

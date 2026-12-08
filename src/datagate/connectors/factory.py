@@ -43,9 +43,13 @@ def open_source(spec: SourceSpec, cfg: ResolvedConfig, budget: Budget, events: E
         from datagate.connectors.remote.huggingface import open_huggingface
 
         return open_huggingface(spec, cfg, budget, events, staging, client, split_filter)
-    if spec.provider in ("kaggle", "gdrive"):
-        name = "Kaggle" if spec.provider == "kaggle" else "Google Drive"
-        raise UnsupportedSource(f"{name} links are recognized but their connector ships in Phase 2",
-                                hint="download the files and audit the local folder for now")
+    if spec.provider == "kaggle":
+        from datagate.connectors.remote.kaggle import open_kaggle
+
+        return open_kaggle(spec, cfg, budget, events, staging, client, split_filter)
+    if spec.provider == "gdrive":
+        from datagate.connectors.remote.gdrive import open_gdrive
+
+        return open_gdrive(spec, cfg, budget, events, staging, client, split_filter)
     raise UnsupportedSource(f"cloud object storage ({spec.original.split('://')[0]}://) is planned for a later release",
                             hint="sync the files locally (e.g. `aws s3 sync`) and audit the folder")

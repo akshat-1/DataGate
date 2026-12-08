@@ -15,6 +15,8 @@ class AuditContext:
     split_counts: dict[str, int] = field(default_factory=dict)
     events: list[IngestEvent] = field(default_factory=list)
     bounded: bool = False
+    expected_splits: list[str] = field(default_factory=list)
+    expected_labels: int = 0
 
     @property
     def total(self) -> int:

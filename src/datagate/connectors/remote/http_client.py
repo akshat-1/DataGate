@@ -46,6 +46,17 @@ class HeadInfo:
     content_disposition: str | None
 
 
+@dataclass
+class Peek:
+    final_url: str
+    status: int
+    content_type: str
+    size: int | None
+    accept_ranges: bool
+    content_disposition: str | None
+    html: str | None
+
+
 class HttpClient:
     def __init__(
         self,
@@ -186,6 +197,33 @@ class HttpClient:
             content_type=resp.headers.get("content-type"),
             content_disposition=resp.headers.get("content-disposition"),
         )
+
+    def peek(self, url: str, params: dict[str, Any] | None = None, html_limit: int = 2 * 1024 * 1024) -> Peek:
+        """GET a URL but read the body only if it is an HTML page (interstitials, confirm forms, errors).
+
+        Binary downloads are closed right after the headers arrive, so nothing is transferred.
+        """
+        resp = self._send("GET", url, stream=True, params=params)
+        try:
+            ctype = (resp.headers.get("content-type") or "").lower()
+            body: str | None = None
+            if "text/html" in ctype or resp.status_code >= 400:
+                buf = bytearray()
+                for piece in resp.iter_raw(65536):
+                    buf += piece
+                    if len(buf) > html_limit:
+                        break
+                self.budget.record_bytes(len(buf))
+                body = buf.decode("utf-8", "replace")
+                resp._content = bytes(buf)  # lets error hooks inspect the page
+                self.check(resp, url)
+            size = resp.headers.get("content-length")
+            return Peek(final_url=str(resp.request.url), status=resp.status_code, content_type=ctype,
+                        size=int(size) if size and size.isdigit() and body is None else None,
+                        accept_ranges="bytes" in resp.headers.get("accept-ranges", "").lower(),
+                        content_disposition=resp.headers.get("content-disposition"), html=body)
+        finally:
+            resp.close()
 
     def _head_via_range(self, url: str) -> HeadInfo:
         resp = self._send("GET", url, headers={"Range": "bytes=0-0"}, stream=True)

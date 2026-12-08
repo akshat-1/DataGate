@@ -110,6 +110,8 @@ def _kaggle_from_parts(original: str, segs: list[str]) -> SourceSpec:
                           extra=extra)
     if len(segs) >= 2 and segs[0] in ("competitions", "c"):
         return SourceSpec("kaggle", original, url=original, repo=segs[1], kind="competition")
+    if len(segs) == 2 and original.lower().startswith("kaggle://") and all(segs):
+        return SourceSpec("kaggle", original, url=original, repo=f"{segs[0]}/{segs[1]}", kind="dataset")
     raise UnsupportedSource(f"unrecognized Kaggle link {scrub_url(original)}",
                             hint="expected kaggle.com/datasets/<owner>/<slug> or kaggle.com/competitions/<name>")
 

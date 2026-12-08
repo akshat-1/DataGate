@@ -124,8 +124,8 @@ footer{margin-top:40px;font-size:12px}
   {% if f.locations %}<table><thead><tr><th>file</th><th>line</th><th>code</th></tr></thead><tbody>
   {% for l in f.locations %}<tr><td class="mono">{{ l.file }}</td><td>{{ l.line }}</td><td class="mono">{{ l.snippet or '' }}</td></tr>{% endfor %}
   </tbody></table>{% endif %}
-  {% if f.evidence_samples %}<table><thead><tr><th>sample</th><th>split</th><th>detail</th><th></th></tr></thead><tbody>
-  {% for e in f.evidence_samples %}<tr><td class="mono">{{ e.sample_id }}</td><td>{{ e.split or '' }}</td><td>{{ e.detail or '' }}</td><td>{% if e.thumbnail and e.thumbnail.startswith('data:image/') %}<img class="thumb" alt="" src="{{ e.thumbnail }}">{% endif %}</td></tr>{% endfor %}
+  {% if f.evidence_samples %}{% set paired = f.evidence_samples|selectattr('related_sample_id')|list %}<table><thead><tr><th>sample</th><th>split</th><th>detail</th><th></th>{% if paired %}<th>matches</th><th></th>{% endif %}</tr></thead><tbody>
+  {% for e in f.evidence_samples %}<tr><td class="mono">{{ e.sample_id }}</td><td>{{ e.split or '' }}</td><td>{{ e.detail or '' }}</td><td>{% if e.thumbnail and e.thumbnail.startswith('data:image/') %}<img class="thumb" alt="" src="{{ e.thumbnail }}">{% endif %}</td>{% if paired %}<td class="mono">{% if e.related_sample_id %}{{ e.related_sample_id }}{% if e.related_split %} <span class="mute">({{ e.related_split }})</span>{% endif %}{% endif %}</td><td>{% if e.related_thumbnail and e.related_thumbnail.startswith('data:image/') %}<img class="thumb" alt="" src="{{ e.related_thumbnail }}">{% endif %}</td>{% endif %}</tr>{% endfor %}
   </tbody></table>
   {% if f.affected_count > f.evidence_samples|length %}<div class="mute">showing {{ f.evidence_samples|length }} of {{ f.affected_count }}</div>{% endif %}
   {% endif %}

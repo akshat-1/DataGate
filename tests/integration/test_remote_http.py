@@ -120,3 +120,29 @@ def test_secret_query_tokens_never_reach_reports(server, cfg_factory, table, tmp
                  "--out", str(out / "r.sarif")]) == 0
     for f in out.iterdir():
         assert "SUPERSECRET123" not in f.read_text()
+
+
+def _sorted_image_targz(classes: int = 3, per_class: int = 40) -> bytes:
+    import io
+    import tarfile
+
+    from tests.support.fixtures import png_bytes
+
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        for c in range(classes):
+            for i in range(per_class):
+                data = png_bytes((c * 60, i * 5 % 255, 100))
+                info = tarfile.TarInfo(f"train/class{c}/img{i:03d}.png")
+                info.size = len(data)
+                tf.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+def test_bounded_scan_of_class_sorted_archive_warns_about_skew(server, cfg_factory):
+    url = server.add("/sorted.tar.gz", _sorted_image_targz())
+    report = run_audit(url, cfg_factory(remote={"max_samples": 30}))
+    skew = [f for f in report.findings if f.rule_code == "REMOTE_SAMPLING_SKEW"]
+    assert skew and "same label" in skew[0].summary
+    full = run_audit(url, cfg_factory(remote={"mode": "full-stream"}))
+    assert not [f for f in full.findings if f.rule_code == "REMOTE_SAMPLING_SKEW"]

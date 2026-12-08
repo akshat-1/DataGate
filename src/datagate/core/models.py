@@ -76,6 +76,9 @@ class Evidence(_Frozen):
     path: str | None = None
     detail: str | None = None
     thumbnail: str | None = None  # data: URI, only for local/fetched bytes
+    related_sample_id: str | None = None  # the other half of a duplicate / near-duplicate pair
+    related_split: str | None = None
+    related_thumbnail: str | None = None
 
 
 class CodeLocation(_Frozen):

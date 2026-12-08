@@ -22,6 +22,9 @@ class DatasetConfig(_Strict):
     id_column: str | None = None
     group_column: str | None = None
     timestamp_column: str | None = None
+    window_start_column: str | None = None
+    window_end_column: str | None = None
+    group_pattern: str | None = None  # regex with one group, applied to file names (image/text files)
     manifest: str | None = None
 
 

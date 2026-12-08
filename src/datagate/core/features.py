@@ -8,10 +8,12 @@ import warnings
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
+import numpy as np
 from PIL import Image
 
 from datagate.core.determinism import h64
 from datagate.core.errors import BudgetExhausted, MemberTooLarge
+from datagate.core.hashing import MinHasher, dhash, normalize_text, phash
 from datagate.core.records import EventSink, PayloadRef, SampleChunk
 
 Image.MAX_IMAGE_PIXELS = None  # we enforce our own (configurable) pixel limit before decoding
@@ -29,9 +31,20 @@ class ImageInfo:
     format: str | None = None
     nbytes: int = 0
     content_hash: int | None = None
+    pixel_hash: int | None = None  # hash of decoded pixels + size + mode (catches lossless re-encodes)
+    phash: int | None = None
+    dhash: int | None = None
 
 
-def analyze_image(ref: PayloadRef, max_bytes: int | None, max_pixels: int) -> ImageInfo:
+@dataclass(frozen=True)
+class TextPrint:
+    norm_hash: int
+    chars: int
+    tokens: int
+    minhash: np.ndarray | None = None
+
+
+def analyze_image(ref: PayloadRef, max_bytes: int | None, max_pixels: int, hashes: bool = False) -> ImageInfo:
     try:
         data = ref.read_bytes(limit=max_bytes)
     except (BudgetExhausted, KeyboardInterrupt):
@@ -55,15 +68,33 @@ def analyze_image(ref: PayloadRef, max_bytes: int | None, max_pixels: int) -> Im
                 im.verify()
             with Image.open(io.BytesIO(data)) as im:
                 im.load()
+                px = ph = dh = None
+                if hashes:
+                    px = h64(f"{w}x{h}:{mode}".encode() + im.tobytes())
+                    ph, dh = phash(im), dhash(im)
     except Exception as exc:
         return ImageInfo(ok=False, error=f"{type(exc).__name__}: {exc}"[:200], nbytes=len(data), content_hash=ch)
-    return ImageInfo(ok=True, width=w, height=h, mode=mode, format=fmt, nbytes=len(data), content_hash=ch)
+    return ImageInfo(ok=True, width=w, height=h, mode=mode, format=fmt, nbytes=len(data), content_hash=ch,
+                     pixel_hash=px, phash=ph, dhash=dh)
+
+
+def text_prints(texts: list[str | None], minhasher: MinHasher | None, min_chars: int) -> list[TextPrint | None]:
+    norms = [normalize_text(t) if t and t.strip() else None for t in texts]
+    want = [i for i, n in enumerate(norms) if n is not None and minhasher is not None and len(n) >= min_chars]
+    sigs = minhasher.signatures([norms[i] for i in want]) if minhasher is not None and want else None  # type: ignore[misc]
+    sig_of = {i: sigs[k] for k, i in enumerate(want)} if sigs is not None else {}
+    return [None if n is None else TextPrint(norm_hash=h64(n), chars=len(n), tokens=len(n.split()),
+                                             minhash=sig_of.get(i)) for i, n in enumerate(norms)]
 
 
 class FeatureExtractor:
     def __init__(self, events: EventSink, *, workers: int | None = None, max_bytes: int | None = None,
-                 max_pixels: int = 178_956_970) -> None:
+                 max_pixels: int = 178_956_970, fingerprints: bool = False, minhash: bool = False,
+                 text_min_chars: int = 40, seed: int = 0) -> None:
         self.events = events
+        self.fingerprints = fingerprints
+        self.minhasher = MinHasher(seed=seed) if minhash else None
+        self.text_min_chars = text_min_chars
         self.max_bytes = max_bytes
         self.max_pixels = max_pixels
         self.workers = workers or min(8, os.cpu_count() or 2)
@@ -75,13 +106,16 @@ class FeatureExtractor:
             if self.workers > 1 and len(refs) > 4:
                 if self._pool is None:
                     self._pool = ThreadPoolExecutor(self.workers, thread_name_prefix="datagate-img")
-                infos = list(self._pool.map(lambda r: analyze_image(r, self.max_bytes, self.max_pixels), refs))
+                infos = list(self._pool.map(
+                    lambda r: analyze_image(r, self.max_bytes, self.max_pixels, self.fingerprints), refs))
             else:
-                infos = [analyze_image(r, self.max_bytes, self.max_pixels) for r in refs]
+                infos = [analyze_image(r, self.max_bytes, self.max_pixels, self.fingerprints) for r in refs]
             chunk.features["image"] = infos
             for sid, info in zip(chunk.sample_ids, infos, strict=True):
                 if info.zero_byte:
                     self.events.emit("ZERO_BYTE_FILE", sid, "image payload is empty", chunk.split, sid)
+        if chunk.texts is not None and self.fingerprints and "text" not in chunk.features:
+            chunk.features["text"] = text_prints(chunk.texts, self.minhasher, self.text_min_chars)
 
     def close(self) -> None:
         if self._pool is not None:

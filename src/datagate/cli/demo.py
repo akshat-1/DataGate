@@ -47,7 +47,7 @@ def demo(
     quiet: bool = typer.Option(False, "--quiet", "-q"),
     verbose: bool = typer.Option(False, "--verbose", "-v"),
 ) -> int:
-    """Run DataGate on bundled synthetic tabular, image and text datasets with seeded bugs."""
+    """Run DataGate on bundled synthetic datasets with seeded integrity, leakage and shortcut bugs."""
     console = Console()
     t0 = time.perf_counter()
     reports = run_demo(out_dir, console=None if quiet else console, verbose=verbose)

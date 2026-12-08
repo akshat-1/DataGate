@@ -56,7 +56,7 @@ def collect_checks(network: bool = False) -> list[tuple[str, str, str]]:
         rows.append(("Kaggle credentials", "ok" if mode & 0o077 == 0 else "warn",
                      f"{kjson} found" + ("" if mode & 0o077 == 0 else f" (permissions {oct(mode)}: run chmod 600)")))
     else:
-        rows.append(("Kaggle credentials", "info", "not configured (needed for Kaggle links, Phase 2)"))
+        rows.append(("Kaggle credentials", "info", "not configured (needed for Kaggle links)"))
     rows.append(("GOOGLE_API_KEY", "ok" if os.environ.get("GOOGLE_API_KEY") else "info",
                  "set (value hidden)" if os.environ.get("GOOGLE_API_KEY") else "not set (optional, Drive folders)"))
 

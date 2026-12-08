@@ -11,11 +11,19 @@ from typing import Any
 
 from datagate import __version__
 from datagate.checks.base import AuditContext, Detector
+from datagate.checks.distribution.labels import LabelDistributionDetector
+from datagate.checks.distribution.remote_skew import RemoteSkewDetector
+from datagate.checks.distribution.shortcuts import ShortcutDetector
 from datagate.checks.integrity.files import FilesDetector
 from datagate.checks.integrity.images import ImageDetector
 from datagate.checks.integrity.schema import SchemaDetector
 from datagate.checks.integrity.tabular import TabularDetector
 from datagate.checks.integrity.text import TextDetector
+from datagate.checks.leakage.exact import ExactDuplicateDetector
+from datagate.checks.leakage.group import GroupLeakageDetector
+from datagate.checks.leakage.near import ImageNearDuplicateDetector, TextNearDuplicateDetector
+from datagate.checks.leakage.store import FingerprintStore
+from datagate.checks.leakage.temporal import TemporalDetector
 from datagate.config.loader import ResolvedConfig
 from datagate.connectors.factory import open_source
 from datagate.connectors.layout import order_splits
@@ -46,7 +54,7 @@ log = logging.getLogger("datagate.engine")
 MAX_LABELS_TRACKED = 1000
 
 
-def build_detectors(cfg: ResolvedConfig) -> list[Detector]:
+def build_detectors(cfg: ResolvedConfig, *, local: bool = True) -> list[Detector]:
     dets: list[Detector] = []
     if cfg.enabled("integrity"):
         dets += [
@@ -57,6 +65,37 @@ def build_detectors(cfg: ResolvedConfig) -> list[Detector]:
         ]
     if cfg.enabled("schema"):
         dets.append(SchemaDetector())
+    thumbs = cfg.raw.report.embed_thumbnails
+    hot = int(cfg.threshold("hot_bucket_limit"))
+    if cfg.enabled("exact_dups") or cfg.enabled("near_dups"):
+        store = FingerprintStore(float_decimals=int(cfg.threshold("float_decimals")), keep_refs=local and thumbs)
+        store.short_chars = int(cfg.threshold("short_text_chars"))
+        store.short_tokens = int(cfg.threshold("short_text_tokens"))
+        dets.append(store)
+        if cfg.enabled("exact_dups"):
+            dets.append(ExactDuplicateDetector(store, thumbnails=thumbs))
+        if cfg.enabled("near_dups"):
+            dets.append(ImageNearDuplicateDetector(store, int(cfg.threshold("near_dup_image_hamming")), hot, thumbs))
+            dets.append(TextNearDuplicateDetector(store, cfg.threshold("near_dup_text_jaccard"), hot))
+    if cfg.enabled("temporal_group"):
+        ds = cfg.raw.dataset
+        dets.append(TemporalDetector(high_ratio=cfg.threshold("temporal_high_ratio"),
+                                     min_parse_ratio=cfg.threshold("temporal_min_parse_ratio"),
+                                     window_start=ds.window_start_column, window_end=ds.window_end_column,
+                                     explicit_timestamp=ds.timestamp_column is not None))
+        dets.append(GroupLeakageDetector(critical_ratio=cfg.threshold("group_critical_ratio"),
+                                         group_pattern=ds.group_pattern, explicit_column=ds.group_column is not None))
+    if cfg.enabled("distribution"):
+        dets.append(LabelDistributionDetector(imbalance_ratio=cfg.threshold("imbalance_ratio"),
+                                              shift_warn=cfg.threshold("label_shift_warn"),
+                                              shift_high=cfg.threshold("label_shift_high"),
+                                              min_eval=int(cfg.threshold("min_eval_for_shift"))))
+        dets.append(ShortcutDetector(purity=cfg.threshold("shortcut_purity"),
+                                     coverage=cfg.threshold("shortcut_coverage"),
+                                     min_support=int(cfg.threshold("shortcut_min_support")),
+                                     cramers_v_high=cfg.threshold("shortcut_cramers_v_high"),
+                                     min_samples=int(cfg.threshold("shortcut_min_samples"))))
+        dets.append(RemoteSkewDetector())
     return dets
 
 
@@ -130,9 +169,12 @@ def run_audit(target: str, cfg: ResolvedConfig, *, split_filter: list[str] | Non
 
 def _scan(spec: SourceSpec, cfg: ResolvedConfig, adapter: Any, budget: Budget, events: EventSink,
           started: float) -> AuditReport:
-    detectors = build_detectors(cfg)
+    detectors = build_detectors(cfg, local=spec.provider == "local")
     extractor = FeatureExtractor(events, workers=cfg.raw.workers, max_bytes=budget.max_member_bytes,
-                                 max_pixels=int(cfg.threshold("max_image_pixels")))
+                                 max_pixels=int(cfg.threshold("max_image_pixels")),
+                                 fingerprints=cfg.enabled("exact_dups") or cfg.enabled("near_dups"),
+                                 minhash=cfg.enabled("near_dups"),
+                                 text_min_chars=int(cfg.threshold("text_min_chars")), seed=cfg.raw.seed)
     tracker = _SplitTracker()
     t_read = time.perf_counter()
     try:
@@ -150,7 +192,9 @@ def _scan(spec: SourceSpec, cfg: ResolvedConfig, adapter: Any, budget: Budget, e
     remote_meta = _remote_meta(spec, adapter, budget, inspect=False) if spec.provider != "local" else None
     bounded = (remote_meta is not None and not remote_meta.is_complete_scan) or (
         spec.provider == "local" and not adapter.complete)
-    ctx = AuditContext(cfg=cfg, split_counts=dict(tracker.counts), events=events.events, bounded=bounded)
+    exp_splits, exp_labels = _expectations(adapter, split_filter_of(adapter))
+    ctx = AuditContext(cfg=cfg, split_counts=dict(tracker.counts), events=events.events, bounded=bounded,
+                       expected_splits=exp_splits, expected_labels=exp_labels)
     findings: list[Finding] = []
     for det in detectors:
         findings.extend(det.finalize(ctx))
@@ -186,6 +230,20 @@ def _scan(spec: SourceSpec, cfg: ResolvedConfig, adapter: Any, budget: Budget, e
               "samples_per_second": round(total / scan_s, 1) if scan_s > 0 else 0.0},
     )
     return finalize_report(report)
+
+
+def split_filter_of(adapter: Any) -> list[str] | None:
+    return getattr(adapter, "split_filter", None)
+
+
+def _expectations(adapter: Any, split_filter: list[str] | None) -> tuple[list[str], int]:
+    """Splits/classes the source advertises (from its file listing), used to judge bounded-sample skew."""
+    plan = getattr(adapter, "_plan", None)
+    if plan is None:
+        return [], 0
+    splits = [s for s in plan.splits if not split_filter or s in split_filter]
+    labels = {t.label for t in plan.sample_tasks if t.label}
+    return splits, len(labels)
 
 
 def _columns(adapter: Any) -> dict[str, str | None]:
