@@ -1,0 +1,266 @@
+"""FileTree: one abstraction over local folders, ZIP archives (local or remote) and remote file lists.
+
+Layout inference and format readers are written once against this interface.
+"""
+
+from __future__ import annotations
+
+import io
+import os
+import shutil
+import stat
+import zipfile
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import IO, Any, cast
+
+from datagate.connectors.remote.budget import Budget, MeteredReader, Staging
+from datagate.core.errors import BudgetExhausted, RangeUnsupportedAndTooLarge
+from datagate.core.models import AccessMode
+
+
+@dataclass(frozen=True)
+class Entry:
+    path: str  # posix, relative to the tree root
+    size: int | None
+    status: str = "ok"  # ok | broken | unreadable
+    error: str | None = None
+
+
+@dataclass
+class TreeInfo:
+    provider: str
+    display: str
+    is_remote: bool
+    access_modes: dict[str, AccessMode] = field(default_factory=dict)
+    total_bytes: int | None = None
+    range_supported: bool | None = None
+
+
+class FileTree(ABC):
+    info: TreeInfo
+
+    @abstractmethod
+    def walk(self) -> list[Entry]: ...
+
+    @abstractmethod
+    def open(self, path: str) -> IO[bytes]:
+        """Sequential binary stream (may raise BudgetExhausted / MemberTooLarge while reading)."""
+
+    def open_seekable(self, path: str) -> IO[bytes] | str:
+        """Seekable handle or local filesystem path (needed by Parquet / Arrow / ZIP readers)."""
+        return self.open(path)
+
+    def local_path(self, path: str) -> str | None:
+        return None
+
+    def can_reopen(self, path: str) -> bool:
+        return True
+
+    def close(self) -> None:
+        return None
+
+
+class LocalTree(FileTree):
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.info = TreeInfo(provider="local", display=str(root), is_remote=False)
+        self._entries: list[Entry] | None = None
+
+    def walk(self) -> list[Entry]:
+        if self._entries is not None:
+            return self._entries
+        entries: list[Entry] = []
+        if self.root.is_file():
+            entries.append(Entry(self.root.name, self.root.stat().st_size))
+        else:
+            visited: set[tuple[int, int]] = set()
+            self._scan(self.root, "", entries, visited)
+        entries.sort(key=lambda e: e.path)
+        self._entries = entries
+        self.info.total_bytes = sum(e.size or 0 for e in entries)
+        return entries
+
+    def _scan(self, directory: Path, prefix: str, out: list[Entry], visited: set[tuple[int, int]]) -> None:
+        try:
+            st = directory.stat()
+        except OSError as exc:
+            out.append(Entry(prefix.rstrip("/") or ".", None, "unreadable", str(exc)))
+            return
+        key = (st.st_dev, st.st_ino)
+        if key in visited:
+            out.append(Entry(prefix.rstrip("/"), None, "unreadable", "symlink loop"))
+            return
+        visited.add(key)
+        try:
+            items = sorted(os.scandir(directory), key=lambda d: d.name)
+        except OSError as exc:
+            out.append(Entry(prefix.rstrip("/") or ".", None, "unreadable", f"cannot list directory: {exc}"))
+            return
+        for item in items:
+            rel = f"{prefix}{item.name}"
+            if item.name.startswith(".") and item.name not in (".datagate.yaml",):
+                continue
+            try:
+                if item.is_symlink():
+                    try:
+                        target_stat = os.stat(item.path)
+                    except OSError as exc:
+                        out.append(Entry(rel, None, "broken", f"broken symlink: {exc.strerror or exc}"))
+                        continue
+                    if stat.S_ISDIR(target_stat.st_mode):
+                        self._scan(Path(item.path), rel + "/", out, visited)
+                    else:
+                        out.append(Entry(rel, target_stat.st_size))
+                elif item.is_dir(follow_symlinks=False):
+                    self._scan(Path(item.path), rel + "/", out, visited)
+                elif item.is_file(follow_symlinks=False):
+                    size = item.stat(follow_symlinks=False).st_size
+                    if not os.access(item.path, os.R_OK):
+                        out.append(Entry(rel, size, "unreadable", "permission denied"))
+                    else:
+                        out.append(Entry(rel, size))
+            except OSError as exc:
+                out.append(Entry(rel, None, "unreadable", str(exc)))
+
+    def _resolve(self, path: str) -> Path:
+        return self.root if self.root.is_file() else self.root / path
+
+    def open(self, path: str) -> IO[bytes]:
+        return open(self._resolve(path), "rb")
+
+    def open_seekable(self, path: str) -> IO[bytes] | str:
+        return str(self._resolve(path))
+
+    def local_path(self, path: str) -> str | None:
+        return str(self._resolve(path))
+
+
+class ZipTree(FileTree):
+    """ZIP archive over any seekable file object (local file, staged file, or RemoteFile)."""
+
+    def __init__(self, fileobj: IO[bytes], budget: Budget, info: TreeInfo) -> None:
+        self.budget = budget
+        self.info = info
+        try:
+            self._zf = zipfile.ZipFile(fileobj)
+        except zipfile.BadZipFile as exc:
+            raise RangeUnsupportedAndTooLarge(f"not a readable ZIP archive: {info.display} ({exc})") from exc
+        self._infos = {i.filename: i for i in self._zf.infolist() if not i.is_dir()}
+        self._fileobj = fileobj
+
+    def close(self) -> None:
+        self._zf.close()
+        self._fileobj.close()
+
+    def walk(self) -> list[Entry]:
+        out = []
+        for name, zi in sorted(self._infos.items()):
+            if _unsafe_member(name):
+                out.append(Entry(name, zi.file_size, "unreadable", "unsafe member path"))
+            else:
+                out.append(Entry(name, zi.file_size))
+        return out
+
+    def open(self, path: str) -> IO[bytes]:
+        zi = self._infos[path]
+        self.budget.check_member(path, zi.file_size, zi.compress_size)
+        raw = self._zf.open(zi)
+        return io.BufferedReader(MeteredReader(raw, path, self.budget.max_member_bytes))
+
+    def open_seekable(self, path: str) -> IO[bytes] | str:
+        with self.open(path) as fh:
+            return io.BytesIO(fh.read())
+
+
+@dataclass
+class RemoteEntry:
+    path: str
+    url: str
+    size: int | None
+
+
+class RemoteTree(FileTree):
+    """Flat list of remote files (HTTP / HF / Kaggle / Drive) opened via Range reads or streams."""
+
+    def __init__(self, client: Any, entries: list[RemoteEntry], staging: Staging, info: TreeInfo) -> None:
+        self.client = client
+        self.staging = staging
+        self.info = info
+        self._entries = {e.path: e for e in entries}
+
+    def walk(self) -> list[Entry]:
+        return [Entry(e.path, e.size) for e in sorted(self._entries.values(), key=lambda e: e.path)]
+
+    def url_of(self, path: str) -> str:
+        return self._entries[path].url
+
+    def _size(self, entry: RemoteEntry) -> int | None:
+        if entry.size is None:
+            entry.size = self.client.head(entry.url).size
+        return entry.size
+
+    def range_ok(self, path: str) -> bool:
+        entry = self._entries[path]
+        ok = self._size(entry) is not None and self.client.supports_range(entry.url)
+        if not ok:
+            self.info.range_supported = False
+        elif self.info.range_supported is None:
+            self.info.range_supported = True
+        return ok
+
+    def open(self, path: str) -> IO[bytes]:
+        from datagate.connectors.remote.remote_file import RemoteFile
+
+        entry = self._entries[path]
+        if self.range_ok(path):
+            self.info.access_modes.setdefault(path, AccessMode.RANGE_READ)
+            assert entry.size is not None
+            return io.BufferedReader(RemoteFile(self.client, entry.url, entry.size, name=path),
+                                     buffer_size=256 * 1024)
+        self.info.access_modes[path] = AccessMode.STREAM
+        return io.BufferedReader(self.client.open_stream(entry.url), buffer_size=64 * 1024)
+
+    def open_seekable(self, path: str) -> IO[bytes] | str:
+        from datagate.connectors.remote.remote_file import RemoteFile
+
+        entry = self._entries[path]
+        if self.range_ok(path):
+            self.info.access_modes[path] = AccessMode.RANGE_READ
+            assert entry.size is not None
+            return cast(IO[bytes], RemoteFile(self.client, entry.url, entry.size, name=path))
+        return self.stage(path)
+
+    def stage(self, path: str) -> str:
+        """Bounded ephemeral download for hosts without Range support."""
+        entry = self._entries[path]
+        size = self._size(entry)
+        remaining = self.client.budget.remaining_bytes
+        if size is not None and remaining is not None and size > remaining:
+            raise RangeUnsupportedAndTooLarge(
+                f"{path} needs random access ({size / 1e6:.1f} MB) but the host does not support Range "
+                f"requests and only {remaining / 1e6:.1f} MB of download budget remains",
+                hint="raise --max-download-mb, or use --inspect-only to preview without downloading",
+            )
+        self.info.access_modes[path] = AccessMode.BOUNDED_TEMP
+        target = self.staging.new_path(Path(path).name)
+        try:
+            with self.client.open_stream(entry.url) as src, open(target, "wb") as dst:
+                shutil.copyfileobj(src, dst, 1024 * 1024)
+        except BudgetExhausted as exc:
+            target.unlink(missing_ok=True)
+            raise RangeUnsupportedAndTooLarge(
+                f"{path} could not be staged within the download budget",
+                hint="raise --max-download-mb, or use --inspect-only",
+            ) from exc
+        return str(target)
+
+
+def _unsafe_member(name: str) -> bool:
+    p = name.replace("\\", "/")
+    return p.startswith("/") or any(part == ".." for part in p.split("/")) or ":" in p.split("/")[0]
+
+
+def unsafe_member(name: str) -> bool:
+    return _unsafe_member(name)

@@ -1,0 +1,326 @@
+"""AuditEngine: resolve -> open source -> one streaming pass -> detectors -> AuditReport."""
+
+from __future__ import annotations
+
+import logging
+import os
+import time
+from collections import Counter, defaultdict
+from datetime import datetime, timezone
+from typing import Any
+
+from datagate import __version__
+from datagate.checks.base import AuditContext, Detector
+from datagate.checks.integrity.files import FilesDetector
+from datagate.checks.integrity.images import ImageDetector
+from datagate.checks.integrity.schema import SchemaDetector
+from datagate.checks.integrity.tabular import TabularDetector
+from datagate.checks.integrity.text import TextDetector
+from datagate.config.loader import ResolvedConfig
+from datagate.connectors.factory import open_source
+from datagate.connectors.layout import order_splits
+from datagate.connectors.remote.budget import MB, Budget, Staging
+from datagate.connectors.remote.http_client import HttpClient
+from datagate.connectors.remote.resolver import SourceSpec, resolve
+from datagate.core.errors import EXIT_FINDINGS, EXIT_OK, BudgetExhausted, RemoteAccessError
+from datagate.core.features import FeatureExtractor
+from datagate.core.findings import make_finding, sort_findings
+from datagate.core.models import (
+    AccessMode,
+    AuditReport,
+    ConfidenceBasis,
+    CoverageBadge,
+    DatasetManifest,
+    DatasetSummary,
+    Finding,
+    RemoteMeta,
+    ScanPlan,
+    Scope,
+    Severity,
+    SplitSummary,
+)
+from datagate.core.records import EventSink, SampleChunk
+from datagate.core.scrub import scrub_text
+
+log = logging.getLogger("datagate.engine")
+MAX_LABELS_TRACKED = 1000
+
+
+def build_detectors(cfg: ResolvedConfig) -> list[Detector]:
+    dets: list[Detector] = []
+    if cfg.enabled("integrity"):
+        dets += [
+            FilesDetector(),
+            ImageDetector(cfg.threshold("extreme_aspect_ratio"), int(cfg.threshold("tiny_image_px"))),
+            TextDetector(),
+            TabularDetector(cfg.threshold("missing_label_high_ratio")),
+        ]
+    if cfg.enabled("schema"):
+        dets.append(SchemaDetector())
+    return dets
+
+
+def now_iso() -> str:
+    epoch = os.environ.get("SOURCE_DATE_EPOCH")
+    if epoch and epoch.isdigit():
+        return datetime.fromtimestamp(int(epoch), tz=timezone.utc).isoformat().replace("+00:00", "Z")
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def make_budget(spec: SourceSpec, cfg: ResolvedConfig) -> Budget:
+    rc = cfg.raw.remote
+    common = dict(max_member_bytes=int(rc.max_member_mb * MB), max_row_bytes=int(rc.max_row_kb * 1024),
+                  max_compression_ratio=rc.max_compression_ratio)
+    if spec.provider == "local":
+        return Budget(max_bytes=None, max_samples=cfg.explicit_max_samples, **common)  # type: ignore[arg-type]
+    return Budget(max_bytes=cfg.max_download_bytes, max_samples=cfg.max_samples, **common)  # type: ignore[arg-type]
+
+
+class _SplitTracker:
+    def __init__(self) -> None:
+        self.counts: Counter[str] = Counter()
+        self.labels: dict[str, Counter[str]] = defaultdict(Counter)
+        self.truncated: set[str] = set()
+        self.modality: dict[str, str] = {}
+
+    def observe(self, chunk: SampleChunk) -> None:
+        self.counts[chunk.split] += len(chunk)
+        self.modality.setdefault(chunk.split, chunk.modality.value)
+        if chunk.labels is None:
+            return
+        lab = self.labels[chunk.split]
+        for v in chunk.labels:
+            key = "<missing>" if v is None else str(v)
+            if key in lab or len(lab) < MAX_LABELS_TRACKED:
+                lab[key] += 1
+            else:
+                self.truncated.add(chunk.split)
+
+    def summaries(self) -> list[SplitSummary]:
+        return [SplitSummary(name=s, samples=self.counts[s], modality=self.modality.get(s),
+                             label_counts=dict(sorted(self.labels[s].items())),
+                             label_counts_truncated=s in self.truncated)
+                for s in order_splits(list(self.counts))]
+
+
+def run_audit(target: str, cfg: ResolvedConfig, *, split_filter: list[str] | None = None,
+              inspect_only: bool = False) -> AuditReport:
+    started = time.perf_counter()
+    spec = resolve(target)
+    budget = make_budget(spec, cfg)
+    events = EventSink()
+    remote = spec.provider != "local"
+    inspect_only = inspect_only or cfg.remote_mode == "inspect-only"
+    client = HttpClient(budget, timeout=cfg.raw.remote.timeout_s) if remote else None
+    try:
+        with Staging(budget) as staging:
+            adapter = open_source(spec, cfg, budget, events, staging, client, split_filter)
+            try:
+                if inspect_only:
+                    return _inspect_report(spec, cfg, adapter, budget, client, started)
+                return _scan(spec, cfg, adapter, budget, events, started)
+            finally:
+                close = getattr(adapter, "close", None)
+                if close is not None:
+                    close()
+    finally:
+        if client is not None:
+            client.close()
+
+
+def _scan(spec: SourceSpec, cfg: ResolvedConfig, adapter: Any, budget: Budget, events: EventSink,
+          started: float) -> AuditReport:
+    detectors = build_detectors(cfg)
+    extractor = FeatureExtractor(events, workers=cfg.raw.workers, max_bytes=budget.max_member_bytes,
+                                 max_pixels=int(cfg.threshold("max_image_pixels")))
+    tracker = _SplitTracker()
+    t_read = time.perf_counter()
+    try:
+        for chunk in adapter.iter_chunks():
+            extractor.enrich(chunk)
+            tracker.observe(chunk)
+            for det in detectors:
+                det.observe(chunk)
+    except BudgetExhausted:
+        adapter.complete = False
+    finally:
+        extractor.close()
+    scan_s = time.perf_counter() - t_read
+
+    remote_meta = _remote_meta(spec, adapter, budget, inspect=False) if spec.provider != "local" else None
+    bounded = (remote_meta is not None and not remote_meta.is_complete_scan) or (
+        spec.provider == "local" and not adapter.complete)
+    ctx = AuditContext(cfg=cfg, split_counts=dict(tracker.counts), events=events.events, bounded=bounded)
+    findings: list[Finding] = []
+    for det in detectors:
+        findings.extend(det.finalize(ctx))
+    findings.extend(_coverage_findings(adapter, remote_meta, budget))
+    findings = _post_process(findings, cfg, bounded)
+
+    total = sum(tracker.counts.values())
+    if spec.provider == "local":
+        badge = CoverageBadge.LOCAL_BOUNDED if bounded else CoverageBadge.LOCAL
+    else:
+        assert remote_meta is not None
+        badge = remote_meta.coverage_badge
+    elapsed = time.perf_counter() - started
+    report = AuditReport(
+        tool_version=__version__,
+        generated_at=now_iso(),
+        preset=cfg.preset,
+        fail_on=cfg.fail_on,
+        target=spec.display,
+        coverage_badge=badge,
+        dataset=DatasetSummary(
+            source=spec.display,
+            provider=spec.provider,
+            modality=adapter.modality.value if adapter.modality else None,
+            splits=tracker.summaries(),
+            total_samples=total,
+            inferences=[scrub_text(n) for n in adapter.inferences],
+            columns=_columns(adapter),
+        ),
+        remote=remote_meta,
+        findings=findings,
+        perf={"total_seconds": round(elapsed, 3), "scan_seconds": round(scan_s, 3),
+              "samples_per_second": round(total / scan_s, 1) if scan_s > 0 else 0.0},
+    )
+    return finalize_report(report)
+
+
+def _columns(adapter: Any) -> dict[str, str | None]:
+    roles = adapter.roles
+    if roles is None:
+        return {}
+    return {k: v for k, v in vars(roles).items() if v}
+
+
+def finalize_report(report: AuditReport) -> AuditReport:
+    counts = Counter(f.severity.value for f in report.findings)
+    report.counts_by_severity = {s.value: counts.get(s.value, 0) for s in Severity}
+    worst = report.worst_severity()
+    report.exit_code = EXIT_FINDINGS if worst is not None and worst.rank >= report.fail_on.rank else EXIT_OK
+    return report
+
+
+def _post_process(findings: list[Finding], cfg: ResolvedConfig, bounded: bool) -> list[Finding]:
+    disabled = set(cfg.raw.checks.disable)
+    overrides = cfg.raw.checks.severity_overrides
+    out = []
+    for f in findings:
+        if f.rule_code in disabled:
+            continue
+        update: dict[str, Any] = {}
+        if f.rule_code in overrides:
+            update["severity"] = overrides[f.rule_code]
+        if bounded and f.category.value not in ("pipeline_code", "loader_runtime", "remote_coverage"):
+            update["confidence_basis"] = ConfidenceBasis.BOUNDED_ESTIMATE
+        update["summary"] = scrub_text(f.summary)
+        out.append(f.model_copy(update=update))
+    return sort_findings(out)
+
+
+def _remote_meta(spec: SourceSpec, adapter: Any, budget: Budget, *, inspect: bool) -> RemoteMeta:
+    info = adapter.info
+    modes = dict(info.access_modes)
+    if inspect:
+        mode = AccessMode.INSPECT_ONLY
+    elif modes:
+        mode = max(modes.values(), key=lambda m: m.weakness)
+    else:
+        mode = AccessMode.STREAM
+    complete = (not inspect) and adapter.complete and not budget.exhausted
+    if inspect:
+        badge, note = CoverageBadge.METADATA, "Only listings, sizes and file footers were read; no samples."
+    elif complete:
+        badge, note = CoverageBadge.FULL, "Every file and sample was streamed; findings are exact."
+    else:
+        reason = budget.exhausted_reason or "scan stopped early"
+        badge = CoverageBadge.BOUNDED
+        note = (f"Scan stopped at the {reason}; {budget.samples_scanned} samples / "
+                f"{budget.bytes_transferred / MB:.1f} MB read. Ratios are estimates from this sample.")
+    return RemoteMeta(
+        source_url=spec.display,
+        provider=spec.provider,
+        access_mode=mode,
+        total_remote_bytes=info.total_bytes,
+        bytes_transferred=budget.bytes_transferred,
+        samples_scanned=budget.samples_scanned,
+        is_complete_scan=complete,
+        coverage_badge=badge,
+        coverage_note=note,
+        files_scanned=getattr(adapter, "files_scanned", 0),
+        files_total=getattr(adapter, "files_total", None),
+        per_file_access=modes,
+    )
+
+
+def _coverage_findings(adapter: Any, meta: RemoteMeta | None, budget: Budget) -> list[Finding]:
+    out = []
+    if meta is not None and not meta.is_complete_scan:
+        out.append(make_finding(
+            "REMOTE_BOUNDED_SCAN", meta.coverage_note, affected_count=meta.samples_scanned,
+            details={"bytes_transferred": meta.bytes_transferred, "samples_scanned": meta.samples_scanned,
+                     "total_remote_bytes": meta.total_remote_bytes, "reason": budget.exhausted_reason},
+            scope=Scope(file=meta.source_url)))
+    if meta is not None and adapter.info.range_supported is False:
+        out.append(make_finding(
+            "REMOTE_RANGE_UNSUPPORTED", "host ignored HTTP Range requests; files were streamed or staged",
+            affected_count=1, scope=Scope(file=meta.source_url)))
+    return out
+
+
+# ---- inspect-only ---------------------------------------------------------------------------
+def _inspect_report(spec: SourceSpec, cfg: ResolvedConfig, adapter: Any, budget: Budget,
+                    client: HttpClient | None, started: float) -> AuditReport:
+    manifest: DatasetManifest = adapter.describe(read_footers=True) if hasattr(adapter, "describe") else \
+        DatasetManifest(provider=spec.provider, root=spec.display)
+    bps = _measure_throughput(adapter, client) if client is not None else None
+    total = manifest.total_bytes
+    planned = None
+    if total is not None:
+        planned = total if cfg.max_download_bytes is None or cfg.remote_mode == "full-stream" \
+            else min(total, cfg.max_download_bytes)
+    manifest.scan_plan = ScanPlan(
+        max_samples=cfg.max_samples if spec.provider != "local" else cfg.explicit_max_samples,
+        max_download_mb=(cfg.max_download_bytes / MB) if cfg.max_download_bytes and spec.provider != "local" else None,
+        planned_bytes=planned,
+        measured_bytes_per_sec=round(bps, 1) if bps else None,
+        estimated_seconds_bounded=round(planned / bps, 1) if planned is not None and bps else None,
+        estimated_seconds_full=round(total / bps, 1) if total is not None and bps else None,
+    )
+    manifest.inferences = [scrub_text(n) for n in manifest.inferences]
+    remote_meta = _remote_meta(spec, adapter, budget, inspect=True) if spec.provider != "local" else None
+    report = AuditReport(
+        tool_version=__version__,
+        generated_at=now_iso(),
+        preset=cfg.preset,
+        fail_on=cfg.fail_on,
+        target=spec.display,
+        coverage_badge=CoverageBadge.METADATA,
+        dataset=DatasetSummary(source=spec.display, provider=spec.provider, inferences=manifest.inferences),
+        remote=remote_meta,
+        manifest=manifest,
+        perf={"total_seconds": round(time.perf_counter() - started, 3)},
+    )
+    return finalize_report(report)
+
+
+def _measure_throughput(adapter: Any, client: HttpClient) -> float | None:
+    tree = getattr(adapter, "tree", None)
+    if tree is None or not hasattr(tree, "url_of"):
+        return None
+    entries = [e for e in tree.walk() if e.size]
+    if not entries:
+        return None
+    biggest = max(entries, key=lambda e: e.size or 0)
+    n = min(64 * 1024, biggest.size or 0)
+    try:
+        if not tree.range_ok(biggest.path):
+            return None
+        t0 = time.perf_counter()
+        client.fetch_range(tree.url_of(biggest.path), 0, n - 1)
+        dt = max(time.perf_counter() - t0, 1e-6)
+        return n / dt
+    except (RemoteAccessError, BudgetExhausted):
+        return None

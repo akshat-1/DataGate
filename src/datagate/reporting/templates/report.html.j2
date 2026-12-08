@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>DataGate report: {{ r.target }}</title>
+<style>
+:root{--bg:#f7f7f5;--card:#fff;--ink:#1d1d1f;--mute:#6b6b70;--line:#e3e3e0;--crit:#b3261e;--high:#d0402b;--warn:#b7791f;--info:#2b6cb0;--ok:#2f855a;--bar:#4a5568}
+@media (prefers-color-scheme:dark){:root{--bg:#141416;--card:#1d1d20;--ink:#ececef;--mute:#9a9aa2;--line:#2e2e33;--bar:#a0aec0}}
+*{box-sizing:border-box}body{margin:0;font:14px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--ink)}
+main{max-width:1100px;margin:0 auto;padding:28px 20px 60px}
+h1{font-size:22px;margin:0 0 4px}h2{font-size:16px;margin:28px 0 10px}
+.mute{color:var(--mute)}.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px 18px}
+.badge{display:inline-block;padding:4px 10px;border-radius:999px;font-weight:600;font-size:13px}
+.b-full{background:#c6f6d5;color:#22543d}.b-bounded{background:#fefcbf;color:#744210}.b-meta{background:#e2e8f0;color:#2d3748}
+.top{display:flex;gap:16px;align-items:flex-start;justify-content:space-between;flex-wrap:wrap}
+.counts{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}
+.count{min-width:110px;padding:10px 14px;border-radius:8px;border:1px solid var(--line);background:var(--card)}
+.count b{display:block;font-size:22px}.c-CRITICAL b{color:var(--crit)}.c-HIGH b{color:var(--high)}.c-WARN b{color:var(--warn)}.c-INFO b{color:var(--info)}
+.status{font-weight:700;font-size:15px}.fail{color:var(--crit)}.pass{color:var(--ok)}
+table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:12px;text-transform:uppercase;letter-spacing:.03em;color:var(--mute)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:12px}
+.bars svg{display:block}.bars text{font-size:11px;fill:var(--ink)}
+.filters{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+.filters label{border:1px solid var(--line);border-radius:999px;padding:3px 10px;cursor:pointer;background:var(--card)}
+details.f{background:var(--card);border:1px solid var(--line);border-left-width:4px;border-radius:8px;margin:8px 0;padding:10px 14px}
+details.f summary{cursor:pointer;list-style:none;display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}
+details.f summary::-webkit-details-marker{display:none}
+.s-CRITICAL{border-left-color:var(--crit)}.s-HIGH{border-left-color:var(--high)}.s-WARN{border-left-color:var(--warn)}.s-INFO{border-left-color:var(--info)}
+.sev{font-weight:700;font-size:12px}.sev-CRITICAL{color:var(--crit)}.sev-HIGH{color:var(--high)}.sev-WARN{color:var(--warn)}.sev-INFO{color:var(--info)}
+.tag{font-size:11px;border:1px solid var(--line);border-radius:4px;padding:0 6px;color:var(--mute)}
+.est{border-color:var(--warn);color:var(--warn)}
+.fix{margin:8px 0;padding:8px 10px;border-radius:6px;background:rgba(47,133,90,.09)}
+pre{white-space:pre-wrap;word-break:break-word;margin:6px 0;max-height:260px;overflow:auto}
+img.thumb{width:72px;height:72px;object-fit:cover;border-radius:4px}
+footer{margin-top:40px;font-size:12px}
+</style>
+</head>
+<body><main>
+<div class="top">
+  <div>
+    <h1>DataGate audit report</h1>
+    <div class="mono">{{ r.target }}</div>
+    <div class="mute">provider {{ r.dataset.provider }} · preset {{ r.preset }} · fail-on {{ r.fail_on.value }} · {{ r.generated_at }}</div>
+  </div>
+  {% set bc = 'b-full' if r.coverage_badge.value in ('Remote Full Stream','Local Full Scan') else ('b-meta' if r.coverage_badge.value == 'Metadata Only' else 'b-bounded') %}
+  <div style="text-align:right">
+    <span class="badge {{ bc }}" id="coverage-badge">{{ r.coverage_badge.value }}</span>
+    <div class="status {{ 'fail' if r.exit_code else 'pass' }}" style="margin-top:8px">{{ 'FAIL' if r.exit_code else 'PASS' }} · exit {{ r.exit_code }}</div>
+  </div>
+</div>
+
+<div class="counts">
+{% for s in severities %}<div class="count c-{{ s }}"><b>{{ r.counts_by_severity.get(s, 0) }}</b>{{ s }}</div>{% endfor %}
+  <div class="count"><b>{{ r.dataset.total_samples }}</b>samples scanned</div>
+</div>
+
+{% if r.remote %}
+<h2>Remote coverage</h2>
+<div class="card">
+  <p style="margin-top:0"><b>{{ r.remote.coverage_badge.value }}</b>: {{ r.remote.coverage_note }}</p>
+  <table><tbody>
+    <tr><th>source</th><td class="mono">{{ r.remote.source_url }}</td></tr>
+    <tr><th>access mode</th><td>{{ r.remote.access_mode.value }}</td></tr>
+    <tr><th>transferred</th><td>{{ r.remote.bytes_transferred|size }}{% if r.remote.total_remote_bytes %} of {{ r.remote.total_remote_bytes|size }}{% endif %}</td></tr>
+    <tr><th>samples scanned</th><td>{{ r.remote.samples_scanned }}</td></tr>
+    <tr><th>complete scan</th><td>{{ 'yes (exact)' if r.remote.is_complete_scan else 'no (bounded estimate)' }}</td></tr>
+  </tbody></table>
+</div>
+{% endif %}
+
+{% if r.manifest %}
+<h2>Manifest ({{ r.manifest.files|length }} entries{% if r.manifest.total_bytes %}, {{ r.manifest.total_bytes|size }}{% endif %})</h2>
+<div class="card"><table><thead><tr><th>path</th><th>split</th><th>format</th><th>size</th><th>rows</th></tr></thead><tbody>
+{% for f in r.manifest.files[:200] %}<tr><td class="mono">{{ f.path }}</td><td>{{ f.split or '—' }}</td><td>{{ f.format }}</td><td>{{ f.size|size }}</td><td>{{ f.rows if f.rows is not none else '' }}</td></tr>{% endfor %}
+</tbody></table>
+{% if r.manifest.scan_plan %}{% set p = r.manifest.scan_plan %}
+<p class="mute">Planned bounded scan: {{ p.max_samples or '∞' }} samples / {{ p.max_download_mb or '∞' }} MB{% if p.estimated_seconds_bounded is not none %} · ≈ {{ '%.0f'|format(p.estimated_seconds_bounded) }}s{% endif %}{% if p.estimated_seconds_full is not none %} · full stream ≈ {{ '%.0f'|format(p.estimated_seconds_full) }}s{% endif %}</p>
+{% endif %}</div>
+{% endif %}
+
+{% if r.dataset.splits %}
+<h2>Dataset</h2>
+<div class="grid bars">
+{% for b in label_bars %}
+  <div class="card"><b>{{ b.split }}</b> <span class="mute">{{ b.total }} samples</span>
+  {% if b.bars %}
+    <svg width="100%" height="{{ b.bars|length * 18 + 4 }}" viewBox="0 0 300 {{ b.bars|length * 18 + 4 }}" preserveAspectRatio="none" role="img" aria-label="label distribution for {{ b.split }}">
+    {% for bar in b.bars %}
+      <text x="0" y="{{ loop.index0 * 18 + 13 }}">{{ bar.label[:18] }}</text>
+      <rect x="110" y="{{ loop.index0 * 18 + 3 }}" width="{{ '%.1f'|format(bar.pct * 1.5) }}" height="12" rx="2" fill="currentColor" style="color:var(--bar)"></rect>
+      <text x="{{ '%.1f'|format(114 + bar.pct * 1.5) }}" y="{{ loop.index0 * 18 + 13 }}">{{ bar.count }}</text>
+    {% endfor %}
+    </svg>
+    {% if b.more %}<div class="mute">+ {{ b.more }} more labels</div>{% endif %}
+  {% else %}<div class="mute">no labels</div>{% endif %}
+  </div>
+{% endfor %}
+</div>
+{% endif %}
+{% if r.dataset.inferences %}<p class="mute">Inferred: {{ r.dataset.inferences|join('; ') }}</p>{% endif %}
+
+<h2>Findings ({{ r.findings|length }})</h2>
+{% if r.findings %}
+<div class="filters" id="filters">
+{% for s in severities %}<label><input type="checkbox" data-sev="{{ s }}" checked> {{ s }}</label>{% endfor %}
+<label>category <select id="cat"><option value="">all</option>{% for c in categories %}<option>{{ c }}</option>{% endfor %}</select></label>
+</div>
+{% for f in r.findings %}
+<details class="f s-{{ f.severity.value }}" data-sev="{{ f.severity.value }}" data-cat="{{ f.category.value }}">
+  <summary>
+    <span class="sev sev-{{ f.severity.value }}">{{ f.severity.value }}</span>
+    <span class="mono">{{ f.rule_code }}</span>
+    <span>{{ f.summary }}</span>
+    <span class="tag">{{ f.category.value }}</span>
+    <span class="tag {{ '' if f.confidence_basis.value == 'exact_observed' else 'est' }}">{{ 'observed' if f.confidence_basis.value == 'exact_observed' else 'bounded estimate' }}</span>
+    <span class="mute">{{ f.affected_count }}{% if f.affected_ratio %} ({{ '%.2f'|format(f.affected_ratio * 100) }}%){% endif %}</span>
+  </summary>
+  <p class="mute">{{ rules[f.rule_code].description }}</p>
+  <div class="fix"><b>Fix:</b> {{ f.recommended_fix }}</div>
+  {% if f.locations %}<table><thead><tr><th>file</th><th>line</th><th>code</th></tr></thead><tbody>
+  {% for l in f.locations %}<tr><td class="mono">{{ l.file }}</td><td>{{ l.line }}</td><td class="mono">{{ l.snippet or '' }}</td></tr>{% endfor %}
+  </tbody></table>{% endif %}
+  {% if f.evidence_samples %}<table><thead><tr><th>sample</th><th>split</th><th>detail</th><th></th></tr></thead><tbody>
+  {% for e in f.evidence_samples %}<tr><td class="mono">{{ e.sample_id }}</td><td>{{ e.split or '' }}</td><td>{{ e.detail or '' }}</td><td>{% if e.thumbnail and e.thumbnail.startswith('data:image/') %}<img class="thumb" alt="" src="{{ e.thumbnail }}">{% endif %}</td></tr>{% endfor %}
+  </tbody></table>
+  {% if f.affected_count > f.evidence_samples|length %}<div class="mute">showing {{ f.evidence_samples|length }} of {{ f.affected_count }}</div>{% endif %}
+  {% endif %}
+  {% if f.details %}<pre class="mono">{{ details_json(f.details) }}</pre>{% endif %}
+  <div class="mute mono">id {{ f.finding_id }}</div>
+</details>
+{% endfor %}
+{% else %}
+<div class="card">No findings.</div>
+{% endif %}
+
+<footer class="mute">DataGate {{ r.tool_version }} · report schema {{ r.schema_version }} · this file is fully offline and makes no network requests.</footer>
+</main>
+<script>
+(function(){
+  var boxes=document.querySelectorAll('#filters input[data-sev]'),cat=document.getElementById('cat');
+  function apply(){
+    var on={};boxes.forEach(function(b){on[b.dataset.sev]=b.checked});
+    var c=cat?cat.value:'';
+    document.querySelectorAll('details.f').forEach(function(d){
+      d.style.display=(on[d.dataset.sev]&&(!c||d.dataset.cat===c))?'':'none';
+    });
+  }
+  boxes.forEach(function(b){b.addEventListener('change',apply)});
+  if(cat)cat.addEventListener('change',apply);
+})();
+</script>
+</body>
+</html>
