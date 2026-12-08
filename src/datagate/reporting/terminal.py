@@ -13,7 +13,7 @@ SEV_STYLE = {Severity.CRITICAL: "bold white on red", Severity.HIGH: "bold red", 
              Severity.INFO: "cyan"}
 BADGE_STYLE = {CoverageBadge.FULL: "bold black on green", CoverageBadge.LOCAL: "bold black on green",
                CoverageBadge.BOUNDED: "bold black on yellow", CoverageBadge.LOCAL_BOUNDED: "bold black on yellow",
-               CoverageBadge.METADATA: "bold white on grey37"}
+               CoverageBadge.METADATA: "bold white on grey37", CoverageBadge.CODE_ONLY: "bold white on grey37"}
 
 
 def _size(n: int | None) -> str:
@@ -77,6 +77,9 @@ def render(report: AuditReport, console: Console | None = None, *, verbose: bool
         for f in shown:
             affected = str(f.affected_count) + (f" ({f.affected_ratio:.1%})" if f.affected_ratio else "")
             detail = Text(f.summary)
+            linked = f.details.get("linked_code") if isinstance(f.details, dict) else None
+            if linked:
+                detail.append(f"\n  ↳ code: {', '.join(linked)}", style="cyan")
             if verbose:
                 for ev in f.evidence_samples[:5]:
                     detail.append(f"\n  • {ev.sample_id}" + (f" — {ev.detail}" if ev.detail else ""), style="dim")

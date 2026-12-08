@@ -62,6 +62,7 @@ timeout = 180
 line-length = 110
 target-version = "py310"
 src = ["src", "tests"]
+extend-exclude = ["tests/fixtures", "src/datagate/demo/assets"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]

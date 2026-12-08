@@ -6,6 +6,7 @@ import logging
 import os
 import time
 from collections import Counter, defaultdict
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
@@ -51,6 +52,16 @@ from datagate.core.records import EventSink, SampleChunk
 from datagate.core.scrub import scrub_text
 
 log = logging.getLogger("datagate.engine")
+
+
+@dataclass
+class ProbeSpec:
+    target: str
+    batches: int = 10
+    pythonpath: list[str] = field(default_factory=list)
+    kwargs: dict[str, Any] = field(default_factory=dict)
+    timeout: float = 120.0
+    allow_gpu: bool = False
 MAX_LABELS_TRACKED = 1000
 
 
@@ -143,7 +154,16 @@ class _SplitTracker:
 
 
 def run_audit(target: str, cfg: ResolvedConfig, *, split_filter: list[str] | None = None,
-              inspect_only: bool = False) -> AuditReport:
+              inspect_only: bool = False, code_paths: list[str] | None = None,
+              probe: ProbeSpec | None = None) -> AuditReport:
+    report = _run_data_audit(target, cfg, split_filter=split_filter, inspect_only=inspect_only)
+    if code_paths or cfg.raw.code.paths or probe is not None:
+        report = attach_code_findings(report, cfg, code_paths, probe)
+    return report
+
+
+def _run_data_audit(target: str, cfg: ResolvedConfig, *, split_filter: list[str] | None,
+                    inspect_only: bool) -> AuditReport:
     started = time.perf_counter()
     spec = resolve(target)
     budget = make_budget(spec, cfg)
@@ -251,6 +271,65 @@ def _columns(adapter: Any) -> dict[str, str | None]:
     if roles is None:
         return {}
     return {k: v for k, v in vars(roles).items() if v}
+
+
+def code_only_report(target: str, findings: list[Finding], cfg: ResolvedConfig | None = None,
+                     started: float | None = None) -> AuditReport:
+    """Report for runs without a dataset scan (static linter and/or loader probe only)."""
+    if cfg is not None:
+        findings = _post_process(findings, cfg, bounded=False)
+    report = AuditReport(
+        tool_version=__version__, generated_at=now_iso(), preset=cfg.preset if cfg else "standard",
+        fail_on=cfg.fail_on if cfg else Severity.CRITICAL, target=scrub_text(target),
+        coverage_badge=CoverageBadge.CODE_ONLY,
+        dataset=DatasetSummary(source=scrub_text(target), provider="code"),
+        findings=sort_findings(findings),
+        perf={"total_seconds": round(time.perf_counter() - started, 3)} if started is not None else {},
+    )
+    return finalize_report(report)
+
+
+def run_code_checks(cfg: ResolvedConfig, code_paths: list[str] | None,
+                    probe: ProbeSpec | None) -> tuple[list[Finding], Any]:
+    """Static linter + live probe findings (unprocessed) and the code analysis used for correlation."""
+    from datagate.checks.code_static.engine import analyze_code
+    from datagate.checks.code_static.rules import normalize_params
+    from datagate.checks.loader_probe import run_probe
+
+    findings: list[Finding] = []
+    analysis = None
+    paths = list(code_paths or cfg.raw.code.paths)
+    if paths and cfg.enabled("code_static"):
+        analysis = analyze_code(paths, target_columns=cfg.raw.code.target_columns,
+                                ignore_rules=cfg.raw.code.ignore_rules, max_evidence=cfg.raw.report.max_evidence)
+        findings += analysis.findings
+    if probe is not None and cfg.enabled("probe"):
+        norms: list[tuple[str, list[float], list[float]]] = []
+        for facts in analysis.facts if analysis else []:
+            for p in facts.pipelines:
+                _, params = normalize_params(p, facts.constants)
+                if params:
+                    norms.append((f"{facts.path}:{p.line}", list(params[0]), list(params[1])))
+        res = run_probe(probe.target, batches=probe.batches, pythonpath=probe.pythonpath, kwargs=probe.kwargs,
+                        timeout=probe.timeout, allow_gpu=probe.allow_gpu, extra_norms=norms)
+        findings += res.findings
+    return findings, analysis
+
+
+def attach_code_findings(report: AuditReport, cfg: ResolvedConfig, code_paths: list[str] | None,
+                         probe: ProbeSpec | None) -> AuditReport:
+    from datagate.reporting.correlate import correlate
+
+    t0 = time.perf_counter()
+    extra, analysis = run_code_checks(cfg, code_paths, probe)
+    elapsed = round(time.perf_counter() - t0, 3)
+    report.perf["code_and_probe_seconds"] = elapsed
+    report.perf["total_seconds"] = round(report.perf.get("total_seconds", 0.0) + elapsed, 3)
+    if not extra and analysis is None:
+        return report
+    merged = correlate([*report.findings, *_post_process(extra, cfg, bounded=False)], analysis)
+    report.findings = sort_findings(merged)
+    return finalize_report(report)
 
 
 def finalize_report(report: AuditReport) -> AuditReport:

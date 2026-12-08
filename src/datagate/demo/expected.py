@@ -9,4 +9,8 @@ EXPECTED: dict[str, set[str]] = {
     "temporal": {"TEMPORAL_OVERLAP"},
     "group": {"GROUP_OVERLAP"},
     "shortcut": {"SPURIOUS_SHORTCUT"},
+    # group-leaking dataset + bundled buggy training repo (static linter) + numpy loaders (live probe)
+    "pipeline": {"GROUP_OVERLAP", "TARGET_LEAK_FEATURE_COL", "FIT_BEFORE_SPLIT", "RANDOM_AUG_IN_EVAL",
+                 "TRAIN_EVAL_NORM_DRIFT", "EVAL_SHUFFLE_OR_TRAIN_UNSHUFFLED", "DROP_LAST_EVAL_DATA",
+                 "PROBE_NAN_INF_BATCH", "PROBE_DOUBLE_NORMALIZED"},
 }

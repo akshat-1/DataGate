@@ -1,23 +1,24 @@
 # DataGate
 
-DataGate is a local-first, CPU-only **pre-flight auditor for ML datasets**. Point it at a local folder or a
-remote dataset link and it catches silent data problems before you spend GPU hours on a training run.
+DataGate is a local-first, CPU-only **pre-flight auditor for ML datasets and training pipelines**. Point it
+at a local folder or a remote dataset link, and optionally at your training code and DataLoaders. It catches
+silent data and pipeline problems before you spend GPU hours on a training run.
 
-> **Status: Phase 2 of the MVP.** Done so far:
+> **Status: MVP v0.1 (Phases 1–3).** Included:
 > - ingestion: local files and remote streaming from HTTP, Hugging Face, Kaggle and Google Drive
-> - checks: integrity and schema, leakage (exact and near duplicates, temporal, group), label distribution
->   and shortcuts
-> - reporting
+> - data checks: integrity and schema, leakage (exact and near duplicates, temporal, group), label
+>   distribution and shortcuts
+> - a static pipeline-code linter and a live DataLoader probe, linked to the data findings
+> - reporting (terminal, JSON, SARIF, offline HTML)
 >
-> The pipeline-code linter and the DataGate probe arrive in Phase 3 (see [PLAN.md](PLAN.md) and
-> [PROGRESS.md](PROGRESS.md)).
+> See [PLAN.md](PLAN.md) and [PROGRESS.md](PROGRESS.md).
 
 ## Install
 
 ```bash
 uv tool install .        # or: pipx install .
 datagate doctor          # check the environment and optional extras
-datagate demo --check    # audit bundled synthetic datasets with seeded bugs (<10 s)
+datagate demo --check    # audit bundled synthetic datasets and a buggy demo repo with seeded bugs (<10 s)
 ```
 
 ## Usage
@@ -51,6 +52,48 @@ What the checks catch, beyond file integrity:
 - **spurious shortcuts:** resolution, colour mode, file type, file size, text length or file-name patterns
   that predict the label.
 
+### Training code and DataLoaders
+
+```bash
+# static linter: parses your code, never runs it
+datagate check-code ./src --target-column price --out code.sarif
+
+# live probe: imports module:function, which returns {"train": dl, "val": dl}, a (train, val[, test]) tuple
+# or one loader, then reads a few batches per loader in a subprocess (CPU only unless --allow-gpu)
+datagate probe mypkg.data:get_loaders --pythonpath . --kwargs '{"root": "data"}' --batches 10
+
+# everything in one report; data findings are linked to the code that causes them
+datagate audit ./data --code ./src --probe mypkg.data:get_loaders --out report.html
+```
+
+> **`probe` and `audit --probe` import and execute your code.** Run them only on code you trust. The probe
+> runs in a separate process with a timeout (`--timeout`, default 120 s), and CUDA is hidden from it unless
+> you pass `--allow-gpu`. `check-code` only parses files.
+
+In a notebook, `datagate.probe_loaders(train_dl, val_dl)` runs the same checks in-process and returns the
+report object.
+
+| rule | catches | default |
+|---|---|---|
+| `FIT_BEFORE_SPLIT` | a scaler, imputer, vectorizer, PCA or selector fitted on data that is split afterwards | HIGH |
+| `TRAIN_EVAL_NORM_DRIFT` | train/eval pipelines with different `Normalize` values, final size or `ToTensor` scaling | HIGH |
+| `RANDOM_AUG_IN_EVAL` | random crops, flips, jitter etc. in an evaluation pipeline (torchvision, albumentations) | HIGH |
+| `EVAL_SHUFFLE_OR_TRAIN_UNSHUFFLED` | an unshuffled training loader or a shuffled evaluation loader | WARN |
+| `DROP_LAST_EVAL_DATA` | `drop_last=True` on an evaluation loader | HIGH |
+| `UNSEEDED_DATALOADER_WORKERS` | `num_workers>0` without `worker_init_fn` while the dataset draws random numbers; HIGH when an RNG object built in `__init__` is copied into every worker | WARN/HIGH |
+| `TARGET_LEAK_FEATURE_COL` | the target column left in the features, or columns that look recorded after the outcome (WARN) | HIGH |
+| `PROBE_LOADER_ERROR` / `PROBE_EMPTY_LOADER` | a loader that crashes, hangs or yields nothing | CRITICAL/HIGH |
+| `PROBE_NAN_INF_BATCH` | NaN or Inf in real batches | CRITICAL |
+| `PROBE_UNNORMALIZED_INPUT` / `PROBE_UINT8_INPUT` | float inputs still in 0–255, or uint8 tensors | HIGH/INFO |
+| `PROBE_DOUBLE_NORMALIZED` | evaluation inputs normalized twice (ImageNet, 0.5/0.5, CIFAR, MNIST or your own literals) | HIGH |
+| `PROBE_TRAIN_VAL_RANGE_DRIFT` | per-channel mean/std of eval inputs far from train | HIGH |
+| `PROBE_*SHAPE*` / `PROBE_DTYPE_MISMATCH` / `PROBE_LABEL_RANGE` | shape, dtype and label-range inconsistencies between loaders | WARN–HIGH |
+| `PROBE_EVAL_NONDETERMINISTIC` | evaluation batches that change between two passes | HIGH |
+
+Linter rules fire only when the train/eval role is clear from names, dict keys, function names or `if
+is_train:` branches. Silence one with `# datagate: ignore[RULE]` on the line (or a comment line just above),
+or with `code.ignore_rules` in config.
+
 Matching uses multi-index hashing and LSH bands, so it does not compare every pair. It also skips very
 common hash buckets, such as blank images.
 
@@ -59,13 +102,13 @@ Splits come from file and folder names (`train`/`val`/`test` and synonyms), from
 them with flags such as `--label-column`, or in config.
 
 Every remote report carries a **Scan Coverage Badge** (`Remote Full Stream`, `Remote Bounded Sample` or
-`Metadata Only`). Findings from a bounded scan are marked as estimates, not observed facts.
+`Metadata Only`; `Code Only` for `check-code`/`probe`). Findings from a bounded scan are marked as estimates, not observed facts.
 
 ## Presets and configuration
 
 | preset | checks | remote caps | fails on |
 |---|---|---|---|
-| `quick` | integrity, schema, exact duplicates | 5k samples / 100 MB | CRITICAL |
+| `quick` | integrity, schema, exact duplicates, code linter, probe (5 batches) | 5k samples / 100 MB | CRITICAL |
 | `standard` (default) | everything enabled | 20k / 500 MB | CRITICAL |
 | `strict` | everything, with tighter thresholds | 20k / 500 MB | HIGH |
 
@@ -75,6 +118,7 @@ preset: standard
 dataset: {label_column: target, splits: {train: data/train, test: data/holdout}}
 remote: {max_samples: 50000, files: ["*.parquet"]}
 checks: {disable: [CONSTANT_FEATURE], severity_overrides: {MIXED_IMAGE_MODES: INFO}}
+code: {paths: [src], target_columns: [price], ignore_rules: [EVAL_SHUFFLE_OR_TRAIN_UNSHUFFLED]}
 ```
 
 ## Exit codes

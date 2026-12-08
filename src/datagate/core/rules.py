@@ -28,6 +28,7 @@ def _r(code: str, category: Category, severity: Severity, title: str, descriptio
 
 INT, REM = Category.INTEGRITY, Category.REMOTE_COVERAGE
 LEAK, DIST = Category.LEAKAGE, Category.DISTRIBUTION
+CODE, PROBE = Category.PIPELINE_CODE, Category.LOADER_RUNTIME
 
 # ---- integrity -------------------------------------------------------------------------------
 _r("ZERO_BYTE_FILE", INT, WARN, "Zero-byte file", "A dataset file is empty (0 bytes).",
@@ -142,6 +143,77 @@ _r("SPURIOUS_SHORTCUT", DIST, HIGH, "Spurious metadata shortcut",
    "A non-semantic attribute (resolution, color mode, file type, length, filename pattern) almost "
    "perfectly predicts the label, so a model can learn the shortcut instead of the content.",
    "Normalize the attribute across classes (resize, convert mode, re-encode) or rebalance its values.")
+
+# ---- pipeline code (static) -------------------------------------------------------------------
+_r("FIT_BEFORE_SPLIT", CODE, HIGH, "Preprocessor fitted before the train/test split",
+   "A scaler/encoder/imputer/vectorizer/selector is fitted on the full dataset before it is split, so "
+   "statistics of the evaluation rows leak into training.",
+   "Split first, then fit on the training split only (or wrap the step in a Pipeline passed to CV).")
+_r("TRAIN_EVAL_NORM_DRIFT", CODE, HIGH, "Train and eval preprocessing disagree",
+   "The training and evaluation transform pipelines use different normalization, input size, scaling or "
+   "colour order, so the model is evaluated on inputs it was not trained on.",
+   "Make the deterministic part of both pipelines identical (same Normalize mean/std, final size, ToTensor).")
+_r("RANDOM_AUG_IN_EVAL", CODE, HIGH, "Random augmentation in the evaluation pipeline",
+   "A stochastic transform runs on evaluation data, making metrics noisy and non-reproducible.",
+   "Replace random transforms in eval with deterministic ones (e.g. Resize + CenterCrop).")
+_r("EVAL_SHUFFLE_OR_TRAIN_UNSHUFFLED", CODE, WARN, "DataLoader shuffling looks inverted",
+   "A training DataLoader does not shuffle (batches follow file order) or an evaluation DataLoader shuffles.",
+   "Use shuffle=True (or a sampler) for training and shuffle=False for evaluation.")
+_r("UNSEEDED_DATALOADER_WORKERS", CODE, WARN, "Random augmentation in workers without worker seeding",
+   "The dataset draws random numbers in worker processes without a worker_init_fn. An RNG object created "
+   "with a fixed seed in __init__ is copied into every worker, which then produce identical 'random' "
+   "augmentations.",
+   "Pass worker_init_fn that reseeds per worker (np.random.seed(torch.initial_seed() % 2**32)) and create "
+   "per-sample RNGs inside __getitem__ or from torch.utils.data.get_worker_info().")
+_r("DROP_LAST_EVAL_DATA", CODE, HIGH, "Evaluation DataLoader drops its last batch",
+   "drop_last=True on an evaluation loader silently skips samples, biasing metrics.",
+   "Use drop_last=False for validation/test loaders.")
+_r("TARGET_LEAK_FEATURE_COL", CODE, HIGH, "Target column used as a feature",
+   "The feature matrix still contains the target (or a column computed after the outcome).",
+   "Drop the target and any post-outcome columns from the features before training.")
+_r("CODE_PARSE_ERROR", CODE, INFO, "Python file could not be parsed",
+   "A file could not be parsed, so it was skipped by the pipeline linter.",
+   "Fix the syntax error or exclude the file.")
+
+# ---- loader runtime (probe) --------------------------------------------------------------------
+_r("PROBE_LOADER_ERROR", PROBE, CRIT, "DataLoader raised an error",
+   "Iterating the loader raised an exception (or timed out), so training would crash or hang.",
+   "Fix the error shown in the details; run the loader once outside training to reproduce.")
+_r("PROBE_EMPTY_LOADER", PROBE, HIGH, "DataLoader yields no batches",
+   "The loader produced zero batches (empty dataset, wrong path, or drop_last with a tiny dataset).",
+   "Check the dataset path/filters and batch_size/drop_last settings.")
+_r("PROBE_NAN_INF_BATCH", PROBE, CRIT, "NaN/Inf values in batches",
+   "Batches contain NaN or Inf values, which poison gradients and metrics.",
+   "Find the samples producing NaN/Inf (division by zero std, bad files, log of zero) and fix or drop them.")
+_r("PROBE_UNNORMALIZED_INPUT", PROBE, HIGH, "Float inputs still in 0-255 range",
+   "Float input tensors range up to 255, so pixel scaling/normalization was skipped.",
+   "Scale inputs to [0, 1] (ToTensor / ToDtype(scale=True)) and normalize.")
+_r("PROBE_UINT8_INPUT", PROBE, INFO, "uint8 inputs reach the model",
+   "Batches are uint8; most models expect float inputs.",
+   "Convert to float and scale (e.g. v2.ToDtype(torch.float32, scale=True)) unless the model expects uint8.")
+_r("PROBE_DOUBLE_NORMALIZED", PROBE, HIGH, "Evaluation inputs normalized twice",
+   "Evaluation inputs look like already-normalized values normalized again (mean shifted and std inflated "
+   "exactly as a second Normalize would do).",
+   "Remove the duplicated Normalize from the evaluation pipeline.")
+_r("PROBE_TRAIN_VAL_RANGE_DRIFT", PROBE, HIGH, "Train and eval input statistics differ",
+   "Per-channel mean/std of evaluation inputs differ strongly from training inputs.",
+   "Compare the train and eval preprocessing; they should produce the same value range.")
+_r("PROBE_SHAPE_INCONSISTENT", PROBE, WARN, "Input shapes vary within a loader",
+   "Non-batch input dimensions change between batches.",
+   "Resize/crop to a fixed size or pad consistently in collate_fn.")
+_r("PROBE_TRAIN_VAL_SHAPE_MISMATCH", PROBE, HIGH, "Train and eval input shapes differ",
+   "Training and evaluation batches have different non-batch shapes.",
+   "Use the same final input size for training and evaluation.")
+_r("PROBE_DTYPE_MISMATCH", PROBE, HIGH, "Train and eval dtypes differ",
+   "Inputs or labels have different dtypes in training and evaluation batches.",
+   "Make both pipelines produce the same dtypes (e.g. float32 inputs, int64 labels).")
+_r("PROBE_LABEL_RANGE", PROBE, WARN, "Suspicious label values",
+   "Evaluation labels fall outside the training label set, are negative, or are float where training labels "
+   "are integers.",
+   "Check the label mapping is shared between splits (same class_to_idx) and label dtypes match.")
+_r("PROBE_EVAL_NONDETERMINISTIC", PROBE, HIGH, "Evaluation batches change between passes",
+   "Two passes over the evaluation loader produced different batches (shuffling or random transforms).",
+   "Use shuffle=False and deterministic transforms for evaluation.")
 
 # ---- remote coverage -------------------------------------------------------------------------
 _r("REMOTE_BOUNDED_SCAN", REM, INFO, "Remote scan was bounded",

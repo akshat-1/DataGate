@@ -13,20 +13,29 @@ from datagate.cli.main import app
 from datagate.cli.output import show, write_outputs
 from datagate.config.loader import resolve_config
 from datagate.connectors.remote.budget import Staging
-from datagate.core.engine import run_audit
+from datagate.core.engine import ProbeSpec, run_audit
 from datagate.core.errors import EXIT_FINDINGS, EXIT_OK
 from datagate.core.models import AuditReport
 from datagate.demo.expected import EXPECTED
 from datagate.demo.generate import make_all
+from datagate.demo.leakage import make_group
+
+DEMO_REPO = Path(__file__).resolve().parents[1] / "demo" / "assets" / "buggy_repo"
 
 
 def run_demo(out_dir: Path, *, console: Console | None, verbose: bool = False) -> dict[str, AuditReport]:
     reports: dict[str, AuditReport] = {}
     with Staging() as staging:
         datasets = make_all(staging.open() / "fixtures")
+        datasets["pipeline"] = make_group(staging.open() / "fixtures" / "pipeline")
         for name, path in datasets.items():
             cfg = resolve_config(None, {"preset": "standard"}, cwd=path)
-            report = run_audit(str(path), cfg)
+            if name == "pipeline":
+                probe = ProbeSpec(target="datagate_demo_loaders:get_loaders", pythonpath=[str(DEMO_REPO)],
+                                  batches=int(cfg.threshold("probe_batches")), timeout=60.0)
+                report = run_audit(str(path), cfg, code_paths=[str(DEMO_REPO)], probe=probe)
+            else:
+                report = run_audit(str(path), cfg)
             display = f"demo/{name}"
             report = report.model_copy(update={
                 "target": display,
@@ -47,7 +56,10 @@ def demo(
     quiet: bool = typer.Option(False, "--quiet", "-q"),
     verbose: bool = typer.Option(False, "--verbose", "-v"),
 ) -> int:
-    """Run DataGate on bundled synthetic datasets with seeded integrity, leakage and shortcut bugs."""
+    """Run DataGate on bundled synthetic datasets and a buggy demo training repo with seeded bugs.
+
+    The 'pipeline' demo also probes bundled numpy loaders in a subprocess (DataGate's own demo code).
+    """
     console = Console()
     t0 = time.perf_counter()
     reports = run_demo(out_dir, console=None if quiet else console, verbose=verbose)

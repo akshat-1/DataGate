@@ -1,6 +1,6 @@
 # DataGate — Progress
 
-Active phase: **Phase 2 complete (exit gate passed)**. Next: Phase 3 (static pipeline linter, DataLoader probe, combined audit). After Phase 3 comes the MVP v0.1 review stop.
+Active phase: **Phase 3 complete. MVP v0.1 exit gate passed.** ⏸ **Stopped for user review**, as PLAN.md requires. Part II (Phases 4–6) starts only after approval.
 
 Dev environment: `/home/akshat/Documents/Diffusion/.venv311` (Python 3.11.14). DataGate is installed editable with `uv pip install -e .`, plus the missing deps only. Nothing already in the venv was upgraded.
 
@@ -114,4 +114,56 @@ Peak RSS ≈ 430 MB, running all three in one process.
 - **Label rules** are skipped for regression targets: non-integer floats with > 20 distinct values, or > 50 distinct values covering > 5% of rows.
 - **Kaggle** resolves up to 64 files' signed URLs before planning, which reads headers only. Beyond 64 it resolves lazily and rejects files that are only served zipped, with a hint.
 - **Drive:** folder listings without `GOOGLE_API_KEY` have no sizes, so bounded-scan byte estimates are unavailable there.
-## Phase 3: not started
+
+## Phase 3: Static linter, live DataLoader probe, combined audit (CORE-10/11), MVP v0.1
+
+| Task | Status | Main modules | Tests |
+|---|---|---|---|
+| P3.1 Static linter:<br>• import alias resolution<br>• train/eval roles from names, dict keys, function names, `if is_train`/`mode ==` branches, early returns, call kwargs<br>• per-scope event facts and 7 rules<br>• suppression comments, `code.ignore_rules`, `CODE_PARSE_ERROR` | ✅ | `checks/code_static/{imports,roles,analyzer,rules,engine}.py` | `test_code_static.py` (buggy and clean corpus in `tests/fixtures/code/`) |
+| P3.2 Live probe:<br>• subprocess runner with timeout, CUDA hidden unless `--allow-gpu`, crash isolation<br>• batch normalization (tuple/dict/tensor, torch duck-typed)<br>• streaming per-channel stats<br>• 12 `PROBE_*` rules, two-pass determinism hashes<br>• `datagate.probe_loaders()` in-process helper | ✅ | `checks/loader_probe/{runner,batch,stats,rules,__init__}.py` | `test_loader_probe.py` |
+| P3.3 Combined audit:<br>• `audit --code --probe`, `check-code`, `probe` commands<br>• correlation: group/duplicate leak → split call (GroupShuffleSplit), temporal leak → shuffled split (TimeSeriesSplit), double normalization → eval `Normalize` sites<br>• `Code Only` badge, linked code in terminal/HTML/SARIF | ✅ | `core/engine.py`, `reporting/correlate.py`, `cli/{audit,code_cmds}.py` | `test_code_probe.py` |
+| P3.4 Demo and docs:<br>• bundled buggy repo + numpy loaders (`demo/assets/buggy_repo/`)<br>• `demo --check` covers data, code and probe<br>• README usage, rule table, code-execution warning | ✅ | `demo/assets/`, `cli/demo.py`, `README.md` | `test_demo.py` |
+
+### Test results (2026-12-08)
+- `pytest`: **205 passed** in about 38 s. Offline (loopback-only sockets), `CUDA_VISIBLE_DEVICES=""`, no temp-dir leaks.
+- `ruff`: clean (intentionally buggy fixture code is excluded). `mypy src`: no issues in 83 files.
+
+### Exit gate
+- ✅ The mini PyTorch E2E fixture (`tests/fixtures/mini_torch_repo`, real torch/torchvision v2 on CPU) is caught in one `audit --code --probe` run:
+  - `TRAIN_EVAL_NORM_DRIFT` (eval crop 36 vs train 32)
+  - `UNSEEDED_DATALOADER_WORKERS` HIGH (fixed-seed `default_rng` in `__init__`, `num_workers=2`)
+  - `PROBE_DOUBLE_NORMALIZED` (matched as ImageNet, linked to the eval `Normalize` line)
+  - `PROBE_NAN_INF_BATCH`
+  - `PROBE_EVAL_NONDETERMINISTIC` (val `RandomSampler`)
+- ✅ The buggy corpus gives exactly the expected rule/line set per file (14 findings). The clean corpus, including a Lightning-style module, sklearn pipelines in CV, label encoding before the split, loaders in loops and comprehensions, `p=0` and `p=1` flips, gives **zero** findings.
+- ✅ Real code: 0 findings on the 55-file Diffusion project and 0 on the 185 files of installed torchvision.
+- ✅ `datagate demo --check`: **27/27** seeded bugs across 9 demos (8 datasets + the pipeline demo: 1 data, 6 code, 2 probe) in about 1.2 s.
+
+### Benchmarks (local, CPU)
+
+| What | Size | Time |
+|---|---|---|
+| `check-code` (parse + facts + rules) | 185 files (torchvision) | 1.39 s |
+| `check-code` | 55 files (Diffusion project) | 0.53 s |
+| `probe`, numpy loaders (subprocess start + 10 batches/loader) | 3 loaders | ≈ 0.3 s |
+| `probe`, mini torch repo (torch import, 2 workers, 2 passes over val) | 2 loaders | ≈ 2.2 s |
+| `audit --code --probe` (300 rows + 2 files + torch probe) | sample report | 2.9 s |
+
+### Design notes / edge cases
+- **Precision first:** a linter rule fires only when the role is known. Unknown-role pipelines and loaders (`shuffle=is_train`, `**kwargs`, loaders built in loops or comprehensions) are skipped.
+- `TRAIN_EVAL_NORM_DRIFT` pairs pipelines by family (dict, function or variable stem). With no family match it falls back to the only train pipeline in the file. Augmentation-only sub-pipelines (no Normalize/Resize/ToTensor) are not compared. Literals resolve through module constants.
+- `FIT_BEFORE_SPLIT` follows simple data lineage (assignments, `fit_transform` outputs) within a scope. Estimators inside `Pipeline`/`make_pipeline` are never flagged. Label encoders are excluded, since they only learn the class set.
+- `UNSEEDED_DATALOADER_WORKERS` resolves `num_workers` from literals, constants and argparse defaults, and resolves the dataset class across files. A class name defined in more than one file is skipped as ambiguous.
+- A suppression comment on the line above applies only when that line is a standalone comment.
+- Source files with a UTF-8 BOM parse correctly.
+- **Probe safety:** the runner exits with `os._exit` after printing a marker-prefixed JSON line, so hanging worker teardown cannot block it. Error messages are scrubbed. Crash (no marker), timeout and setup errors become `PROBE_LOADER_ERROR` with the stderr tail.
+- **Probe heuristics:**
+  - Variable sequence lengths of integer token inputs are not shape inconsistencies.
+  - Label `-100` (ignore index) is not a negative label.
+  - Double normalization is checked against the linter's own `Normalize` literals first, then ImageNet / 0.5 / CIFAR-10 / MNIST, then a generic rule (std inflated over 2.5× with a strongly negative mean).
+  - Determinism compares xxh64 hashes of the first 3 eval batches across two passes.
+
+### Known limitations
+- The linter is intra-procedural: transforms passed through function arguments or config objects (Hydra, YAML) have unknown roles and are skipped.
+- Correlation links to every split or `Normalize` site found (up to 3). It does not trace which call produced the audited files.
+- Only labelled `train`/eval loaders are compared. A probe target that returns a lone unnamed loader is treated as train.

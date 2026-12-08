@@ -46,7 +46,7 @@ footer{margin-top:40px;font-size:12px}
     <div class="mono">{{ r.target }}</div>
     <div class="mute">provider {{ r.dataset.provider }} · preset {{ r.preset }} · fail-on {{ r.fail_on.value }} · {{ r.generated_at }}</div>
   </div>
-  {% set bc = 'b-full' if r.coverage_badge.value in ('Remote Full Stream','Local Full Scan') else ('b-meta' if r.coverage_badge.value == 'Metadata Only' else 'b-bounded') %}
+  {% set bc = 'b-full' if r.coverage_badge.value in ('Remote Full Stream','Local Full Scan') else ('b-meta' if r.coverage_badge.value in ('Metadata Only', 'Code Only') else 'b-bounded') %}
   <div style="text-align:right">
     <span class="badge {{ bc }}" id="coverage-badge">{{ r.coverage_badge.value }}</span>
     <div class="status {{ 'fail' if r.exit_code else 'pass' }}" style="margin-top:8px">{{ 'FAIL' if r.exit_code else 'PASS' }} · exit {{ r.exit_code }}</div>

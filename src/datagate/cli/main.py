@@ -49,6 +49,7 @@ def _root(
 
 
 from datagate.cli import audit as _audit  # noqa: E402,F401  (registers commands)
+from datagate.cli import code_cmds as _code_cmds  # noqa: E402,F401
 from datagate.cli import demo as _demo  # noqa: E402,F401
 from datagate.cli import doctor as _doctor  # noqa: E402,F401
 

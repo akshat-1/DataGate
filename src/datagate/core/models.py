@@ -64,6 +64,7 @@ class CoverageBadge(str, Enum):
     METADATA = "Metadata Only"
     LOCAL = "Local Full Scan"
     LOCAL_BOUNDED = "Local Bounded Sample"
+    CODE_ONLY = "Code Only"  # pipeline linter / loader probe without a dataset scan
 
 
 class _Frozen(BaseModel):

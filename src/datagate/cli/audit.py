@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any, Optional
 
 import typer
@@ -10,7 +11,7 @@ from rich.console import Console
 from datagate.cli.main import app
 from datagate.cli.output import plan_outputs, show, write_outputs
 from datagate.config.loader import resolve_config
-from datagate.core.engine import run_audit
+from datagate.core.engine import ProbeSpec, run_audit
 from datagate.core.errors import UsageError
 
 
@@ -19,6 +20,25 @@ def _csv_list(values: Optional[list[str]]) -> list[str]:  # noqa: UP045
     for v in values or []:
         out.extend(p.strip() for p in v.split(",") if p.strip())
     return out
+
+
+def make_probe_spec(probe: str | None, pythonpath: list[str] | None, kwargs_json: str | None, batches: int | None,
+                    timeout: float, allow_gpu: bool, default_batches: int = 10) -> ProbeSpec | None:
+    if not probe:
+        if kwargs_json:
+            raise UsageError("--probe-kwargs needs --probe")
+        return None
+    try:
+        kwargs = json.loads(kwargs_json) if kwargs_json else {}
+    except ValueError as exc:
+        raise UsageError(f"--probe-kwargs is not valid JSON: {exc}") from exc
+    if not isinstance(kwargs, dict):
+        raise UsageError("--probe-kwargs must be a JSON object")
+    batches = default_batches if batches is None else batches
+    if batches < 1:
+        raise UsageError("--probe-batches must be >= 1")
+    return ProbeSpec(target=probe, batches=batches, pythonpath=list(pythonpath or []), kwargs=kwargs,
+                     timeout=timeout, allow_gpu=allow_gpu)
 
 
 @app.command()
@@ -45,10 +65,18 @@ def audit(
     fail_on: Optional[str] = typer.Option(None, "--fail-on", help="INFO | WARN | HIGH | CRITICAL."),  # noqa: UP045
     seed: Optional[int] = typer.Option(None, "--seed"),  # noqa: UP045
     workers: Optional[int] = typer.Option(None, "--workers", help="Threads for image decoding."),  # noqa: UP045
+    code: Optional[list[str]] = typer.Option(None, "--code", help="Lint training code under this path (repeatable)."),  # noqa: UP045
+    probe: Optional[str] = typer.Option(None, "--probe", help="module:function returning DataLoaders. RUNS YOUR CODE."),  # noqa: UP045
+    pythonpath: Optional[list[str]] = typer.Option(None, "--pythonpath", help="Extra import path for --probe (repeatable)."),  # noqa: UP045
+    probe_kwargs: Optional[str] = typer.Option(None, "--probe-kwargs", help="JSON keyword arguments for the probe function."),  # noqa: UP045
+    probe_batches: Optional[int] = typer.Option(None, "--probe-batches", help="Batches per loader (default: preset)."),  # noqa: UP045
+    probe_timeout: float = typer.Option(120.0, "--probe-timeout", help="Seconds before the probe is stopped."),
+    allow_gpu: bool = typer.Option(False, "--allow-gpu", help="Let the probe see GPUs (default: CPU only)."),
+    target_column: Optional[list[str]] = typer.Option(None, "--target-column", help="Target column(s) for code checks."),  # noqa: UP045
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Show every finding with evidence."),
     quiet: bool = typer.Option(False, "--quiet", "-q", help="No terminal report (files are still written)."),
 ) -> int:
-    """Audit a dataset for integrity problems (leakage and pipeline checks arrive in later phases)."""
+    """Audit a dataset (local path or remote link), optionally with its training code and DataLoaders."""
     if inspect_only and full_stream:
         raise UsageError("--inspect-only and --full-stream are mutually exclusive")
     mode = remote_mode
@@ -63,11 +91,15 @@ def audit(
                     "timestamp_column": time_column},
         "remote": {"mode": mode, "max_samples": max_samples, "max_download_mb": max_download_mb,
                    "files": _csv_list(remote_files) or None},
+        "code": {"target_columns": _csv_list(target_column) or None},
     }
     cfg = resolve_config(config, overrides)
     formats = _csv_list(fmt) or list(cfg.raw.report.formats)
     planned = plan_outputs(list(out or []), formats)
-    report = run_audit(target, cfg, split_filter=_csv_list([splits]) if splits else None)
+    probe_spec = make_probe_spec(probe, pythonpath, probe_kwargs, probe_batches, probe_timeout, allow_gpu,
+                                 int(cfg.threshold("probe_batches")))
+    report = run_audit(target, cfg, split_filter=_csv_list([splits]) if splits else None,
+                       code_paths=_csv_list(code) or None, probe=probe_spec)
     console = Console()
     if not quiet:
         show(report, console, verbose)
