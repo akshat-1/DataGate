@@ -39,6 +39,18 @@ def _label_bars(report: AuditReport, top: int = 12) -> list[dict[str, Any]]:
     return out
 
 
+HTML_LIST_CAP = 10
+
+
+def _trim(value: Any) -> Any:
+    """Shorten long lists in finding details for the HTML view (JSON/CSV outputs keep everything)."""
+    if isinstance(value, dict):
+        return {k: _trim(v) for k, v in value.items()}
+    if isinstance(value, list) and len(value) > HTML_LIST_CAP:
+        return [_trim(v) for v in value[:HTML_LIST_CAP]] + [f"... {len(value) - HTML_LIST_CAP} more in the JSON report"]
+    return value
+
+
 def render_html(report: AuditReport) -> str:
     template = _env.get_template("report.html.j2")
     return template.render(
@@ -47,7 +59,7 @@ def render_html(report: AuditReport) -> str:
         categories=sorted({f.category.value for f in report.findings}),
         rules=RULES,
         label_bars=_label_bars(report),
-        details_json=lambda d: json.dumps(d, indent=2, sort_keys=True, default=str),
+        details_json=lambda d: json.dumps(_trim(d), indent=2, sort_keys=True, default=str),
     )
 
 

@@ -1,6 +1,6 @@
 # DataGate — Progress
 
-Active phase: **Phase 3 complete. MVP v0.1 exit gate passed.** ⏸ **Stopped for user review**, as PLAN.md requires. Part II (Phases 4–6) starts only after approval.
+Active phase: **Phase 4 complete (exit gate passed).** Part II was approved on 2026-12-09 after the MVP v0.1 review. Next: Phase 5 (advanced remote sampling, cloud buckets, `ci-diff`, `fix`, benchmark harness).
 
 Dev environment: `/home/akshat/Documents/Diffusion/.venv311` (Python 3.11.14). DataGate is installed editable with `uv pip install -e .`, plus the missing deps only. Nothing already in the venv was upgraded.
 
@@ -167,3 +167,51 @@ Peak RSS ≈ 430 MB, running all three in one process.
 - The linter is intra-procedural: transforms passed through function arguments or config objects (Hydra, YAML) have unknown roles and are skipped.
 - Correlation links to every split or `Normalize` site found (up to 3). It does not trace which call produced the audited files.
 - Only labelled `train`/eval loaders are compared. A probe target that returns a lone unnamed loader is treated as train.
+
+## Phase 4: Semantic intelligence (OPT-01/02), `datagate[semantic]`
+
+| Task | Status | Main modules | Tests |
+|---|---|---|---|
+| P4.1 Encoders:<br>• FastEmbed (ONNX, CPU; bge-small-en-v1.5 / CLIP ViT-B/32), lazy model load<br>• precomputed `.parquet` / `.npz` keyed by sample id<br>• model-free hashing baseline (words + char 4-grams; RGB histogram) | ✅ | `intelligence/encoders.py` | `test_semantic.py` (fake `fastembed` module) |
+| P4.2 Bounded sampling: deterministic bottom-k by seeded id hash per split (20k train / 5k eval), pixels kept only for samples that can still enter the sample, float16 storage | ✅ | `intelligence/sampler.py`, `core/features.py` | `test_semantic.py` |
+| P4.3 Semantic leaks: eval→train top-1 cosine (blocked BLAS), pairs already found by exact/near hash rules suppressed, label conflicts noted, thumbnails | ✅ | `intelligence/{knn,detector}.py` | `test_semantic_audit.py` |
+| P4.4 Outliers (k=10 mean distance vs train Q3 + 3·IQR), cluster shift (MiniBatchKMeans on a 64-d PCA projection), covariate shift (5-fold OOF logistic domain classifier) | ✅ | `intelligence/{detector,shift}.py` | both |
+| P4.5 Label noise: 5-fold OOF kNN + logistic probe, confident-learning thresholds, ranked suspects, `label_suspects.csv`; tabular data uses standardized numerics + one-hot features (no model) | ✅ | `intelligence/{label_noise,tabular}.py`, `cli/output.py` | both |
+| P4.6 CLI/config/docs: `--semantic`, `--encoder`, `--embeddings`, `--label-noise`, `--semantic-max-samples`; `semantic:` config block; `doctor` model cache; `demo --semantic` (offline) | ✅ | `cli/{audit,demo,doctor}.py`, `config/*` | `test_demo.py`, `test_semantic_audit.py` |
+
+### Test results (2026-12-09)
+- `pytest`: **226 passed** in about 72 s (1 perf and 1 live test deselected by default). Offline, CUDA hidden.
+- `ruff`: clean. `mypy src`: no issues in 92 files.
+
+### Exit gate
+- ✅ Caught with the offline encoders, and the clean counterparts give no WARN-or-higher findings:
+  - reworded texts (clauses reordered, about 20% of words dropped, 10% swapped; MinHash Jaccard 0.37–0.54, so the hash rules miss them): **8/8**, cosine 0.73–0.84 vs at most 0.31 for unrelated texts
+  - 55% centre crops scaled back up (pHash misses them): **6/6**, with thumbnails of both images
+- ✅ Shift:
+  - a third of the test split from an unseen topic → `CLUSTER_SHIFT` (the cluster is absent from train)
+  - a fully shifted test split → `COVARIATE_SHIFT` HIGH (AUC 1.00) plus `EMBEDDING_OUTLIER`
+- ✅ Label noise on Gaussian blobs with 10% flips: precision@|flips| **0.99–1.00** and recall within 1.5×|flips| **1.00** over 3 seeds × 2 overlaps (targets: ≥ 0.6 and ≥ 0.5).
+- ✅ Missing extras: with scikit-learn hidden, a core audit still works and `--semantic` exits 2 with the `pip install 'datagate[semantic]'` hint.
+- ✅ Determinism: two bounded runs give identical findings.
+
+### Benchmarks (CPU; this machine's OpenBLAS runs the generic "Prescott" kernel at ≈ 57 GFLOP/s)
+
+| Run | Samples | Time |
+|---|---|---|
+| Text, hashing encoder, all semantic checks | 20k train + 5k test | 16 s (encode ≈ 6 s, kNN ≈ 4 s, shift ≈ 3 s) |
+| Same + label noise (10k-sample cap) | 20k + 5k | 17 s |
+| Tabular label noise (blobs) | 1,200 rows | 0.4 s |
+| `demo --semantic --check` | 13 demos | ≈ 10 s |
+
+### Design notes / edge cases
+- **No faiss:** with the sample caps, exact blocked BLAS search is fast enough and needs no extra dependency.
+- **Hashing baseline thresholds** were calibrated on the fixtures (text 0.65, images 0.95). The plan's 0.92/0.93 defaults apply to FastEmbed models and precomputed vectors; any `thresholds.semantic_*_cosine` in config wins.
+- **Short texts** (< 5 tokens) are not paired, so template answers don't match each other.
+- **Label noise** is skipped (with a `SEMANTIC_SKIPPED` note) when out-of-fold balanced accuracy is below halfway between chance and perfect. Without this gate, labels unrelated to the content flagged about half of all samples. Classes with fewer than 5 samples are excluded.
+- **HTML report:** long detail lists (suspects, top outliers) are trimmed to 10 entries; the JSON report and `label_suspects.csv` keep all of them.
+- **Bug fixed along the way:** Rich treated `[semantic]` in error hints as markup and dropped it. CLI error text and printed paths are now escaped.
+
+### Known limitations
+- `fastembed` is not installed in the shared dev venv (adding it could upgrade shared packages), so the real-model path is covered by a fake-module adapter test plus an opt-in `-m live` test that is skipped here. The 0.92/0.93 thresholds are the plan's values and have not been calibrated locally.
+- Time series get label-noise analysis only; shift checks would flag intended temporal splits.
+- Only train-vs-eval pairs are compared (not val-vs-test).

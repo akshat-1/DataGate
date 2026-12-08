@@ -107,6 +107,11 @@ def build_detectors(cfg: ResolvedConfig, *, local: bool = True) -> list[Detector
                                      cramers_v_high=cfg.threshold("shortcut_cramers_v_high"),
                                      min_samples=int(cfg.threshold("shortcut_min_samples"))))
         dets.append(RemoteSkewDetector())
+    if cfg.enabled("semantic"):
+        from datagate.intelligence.detector import SemanticDetector
+
+        store_ref = next((d for d in dets if isinstance(d, FingerprintStore)), None)
+        dets.append(SemanticDetector(cfg, store_ref, thumbnails=thumbs))
     return dets
 
 
@@ -194,7 +199,8 @@ def _scan(spec: SourceSpec, cfg: ResolvedConfig, adapter: Any, budget: Budget, e
                                  max_pixels=int(cfg.threshold("max_image_pixels")),
                                  fingerprints=cfg.enabled("exact_dups") or cfg.enabled("near_dups"),
                                  minhash=cfg.enabled("near_dups"),
-                                 text_min_chars=int(cfg.threshold("text_min_chars")), seed=cfg.raw.seed)
+                                 text_min_chars=int(cfg.threshold("text_min_chars")), seed=cfg.raw.seed,
+                                 keep_pixels=next((d.wants for d in detectors if hasattr(d, "wants")), None))
     tracker = _SplitTracker()
     t_read = time.perf_counter()
     try:

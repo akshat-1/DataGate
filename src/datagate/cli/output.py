@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import csv
 from pathlib import Path
 
 from rich.console import Console
+from rich.markup import escape
 
 from datagate.core.errors import UsageError
 from datagate.core.models import AuditReport
@@ -40,8 +42,27 @@ def write_outputs(report: AuditReport, planned: list[tuple[str, Path]], console:
         path.parent.mkdir(parents=True, exist_ok=True)
         {"json": write_json, "sarif": write_sarif, "html": write_html}[fmt](report, path)
         if console is not None:
-            console.print(f"[dim]wrote {fmt} report → {path}[/]", highlight=False)
+            console.print(f"[dim]wrote {fmt} report → {escape(str(path))}[/]", highlight=False)
 
 
 def show(report: AuditReport, console: Console, verbose: bool) -> None:
     terminal.render(report, console, verbose=verbose)
+
+
+def write_label_suspects(report: AuditReport, planned: list[tuple[str, Path]], console: Console | None = None) -> Path | None:
+    """Write the ranked SUSPECTED_LABEL_ERROR list as CSV next to the first report file (if any)."""
+    finding = next((f for f in report.findings if f.rule_code == "SUSPECTED_LABEL_ERROR"), None)
+    if finding is None or not planned:
+        return None
+    rows = finding.details.get("suspects") or []
+    path = planned[0][1].parent / "label_suspects.csv"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    cols = ["rank", "sample_id", "split", "given", "suggested", "p_given", "p_suggested", "margin"]
+    with path.open("w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(cols)
+        for i, r in enumerate(rows, 1):
+            w.writerow([i, *(r.get(c) for c in cols[1:])])
+    if console is not None:
+        console.print(f"[dim]wrote label suspects → {escape(str(path))}[/]", highlight=False)
+    return path

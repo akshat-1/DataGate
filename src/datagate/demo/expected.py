@@ -14,3 +14,11 @@ EXPECTED: dict[str, set[str]] = {
                  "TRAIN_EVAL_NORM_DRIFT", "EVAL_SHUFFLE_OR_TRAIN_UNSHUFFLED", "DROP_LAST_EVAL_DATA",
                  "PROBE_NAN_INF_BATCH", "PROBE_DOUBLE_NORMALIZED"},
 }
+
+# `datagate demo --semantic` (offline: hashing encoder, no model download)
+EXPECTED_SEMANTIC: dict[str, set[str]] = {
+    "semantic_text": {"SEMANTIC_DUP_CROSS_SPLIT"},
+    "semantic_images": {"SEMANTIC_DUP_CROSS_SPLIT"},
+    "semantic_shift": {"CLUSTER_SHIFT"},
+    "label_noise": {"SUSPECTED_LABEL_ERROR"},
+}

@@ -8,6 +8,7 @@ import traceback
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 from datagate import __version__
 
@@ -69,19 +70,19 @@ def main(argv: list[str] | None = None) -> int:
         exc.show()
         return EXIT_USAGE
     except DataGateError as exc:
-        err.print(f"[bold red]error:[/] {scrub_text(exc.message)}", highlight=False)
+        err.print(f"[bold red]error:[/] {escape(scrub_text(exc.message))}", highlight=False)
         if exc.hint:
-            err.print(f"  [green]→[/] {scrub_text(exc.hint)}", highlight=False)
+            err.print(f"  [green]→[/] {escape(scrub_text(exc.hint))}", highlight=False)
         if STATE["debug"]:
-            err.print(scrub_text(traceback.format_exc()), highlight=False)
+            err.print(escape(scrub_text(traceback.format_exc())), highlight=False)
         return exc.exit_code
     except KeyboardInterrupt:
         err.print("\ninterrupted; temporary files were removed")
         return EXIT_INTERRUPTED
     except Exception as exc:  # pragma: no cover - last-resort guard
-        err.print(f"[bold red]internal error:[/] {type(exc).__name__}: {scrub_text(str(exc))}", highlight=False)
+        err.print(f"[bold red]internal error:[/] {type(exc).__name__}: {escape(scrub_text(str(exc)))}", highlight=False)
         if STATE["debug"]:
-            err.print(scrub_text(traceback.format_exc()), highlight=False)
+            err.print(escape(scrub_text(traceback.format_exc())), highlight=False)
         else:
             err.print("  re-run with --debug for a traceback")
         return EXIT_INTERNAL

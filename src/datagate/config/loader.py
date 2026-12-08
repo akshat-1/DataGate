@@ -124,7 +124,8 @@ def resolve_config(config_path: str | None = None, overrides: dict[str, Any] | N
         preset=cfg.preset,
         fail_on=cfg.fail_on or preset["fail_on"],
         thresholds=thresholds,
-        checks=set(preset["checks"]),
+        checks=set(preset["checks"]) | ({"semantic"} if cfg.semantic.enabled or cfg.semantic.label_noise
+                                        or cfg.semantic.embeddings else set()),
         max_samples=max_samples,
         max_download_bytes=max_bytes,
         remote_mode=mode,

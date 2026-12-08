@@ -7,6 +7,7 @@ from pathlib import Path
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from datagate.cli.main import app
@@ -16,20 +17,37 @@ from datagate.connectors.remote.budget import Staging
 from datagate.core.engine import ProbeSpec, run_audit
 from datagate.core.errors import EXIT_FINDINGS, EXIT_OK
 from datagate.core.models import AuditReport
-from datagate.demo.expected import EXPECTED
+from datagate.demo.expected import EXPECTED, EXPECTED_SEMANTIC
 from datagate.demo.generate import make_all
 from datagate.demo.leakage import make_group
 
 DEMO_REPO = Path(__file__).resolve().parents[1] / "demo" / "assets" / "buggy_repo"
 
 
-def run_demo(out_dir: Path, *, console: Console | None, verbose: bool = False) -> dict[str, AuditReport]:
+def run_demo(out_dir: Path, *, console: Console | None, verbose: bool = False,
+             semantic: bool = False) -> dict[str, AuditReport]:
     reports: dict[str, AuditReport] = {}
     with Staging() as staging:
-        datasets = make_all(staging.open() / "fixtures")
-        datasets["pipeline"] = make_group(staging.open() / "fixtures" / "pipeline")
+        root = staging.open() / "fixtures"
+        datasets = make_all(root)
+        datasets["pipeline"] = make_group(root / "pipeline")
+        if semantic:
+            from datagate.demo.semantic import (
+                make_blobs,
+                make_crop_leak,
+                make_paraphrase_leak,
+                make_topic_shift,
+            )
+
+            datasets["semantic_text"] = make_paraphrase_leak(root / "semantic_text")
+            datasets["semantic_images"] = make_crop_leak(root / "semantic_images")
+            datasets["semantic_shift"] = make_topic_shift(root / "semantic_shift")
+            datasets["label_noise"] = make_blobs(root / "label_noise")[0]
         for name, path in datasets.items():
-            cfg = resolve_config(None, {"preset": "standard"}, cwd=path)
+            over: dict[str, object] = {"preset": "standard"}
+            if name in EXPECTED_SEMANTIC:
+                over["semantic"] = {"enabled": True, "encoder": "hashing", "label_noise": name == "label_noise"}
+            cfg = resolve_config(None, over, cwd=path)
             if name == "pipeline":
                 probe = ProbeSpec(target="datagate_demo_loaders:get_loaders", pythonpath=[str(DEMO_REPO)],
                                   batches=int(cfg.threshold("probe_batches")), timeout=60.0)
@@ -55,6 +73,7 @@ def demo(
     check: bool = typer.Option(False, "--check", help="Exit 1 unless every seeded bug is caught."),
     quiet: bool = typer.Option(False, "--quiet", "-q"),
     verbose: bool = typer.Option(False, "--verbose", "-v"),
+    semantic: bool = typer.Option(False, "--semantic", help="Also run the semantic demos (offline hashing encoder)."),
 ) -> int:
     """Run DataGate on bundled synthetic datasets and a buggy demo training repo with seeded bugs.
 
@@ -62,7 +81,8 @@ def demo(
     """
     console = Console()
     t0 = time.perf_counter()
-    reports = run_demo(out_dir, console=None if quiet else console, verbose=verbose)
+    reports = run_demo(out_dir, console=None if quiet else console, verbose=verbose, semantic=semantic)
+    expected = {**EXPECTED, **EXPECTED_SEMANTIC}
     elapsed = time.perf_counter() - t0
     table = Table(title=f"Demo summary ({elapsed:.1f}s)", title_justify="left", header_style="bold")
     for col in ("dataset", "findings", "seeded bugs caught", "missing"):
@@ -70,12 +90,12 @@ def demo(
     all_ok = True
     for name, report in reports.items():
         found = {f.rule_code for f in report.findings}
-        missing = sorted(EXPECTED[name] - found)
+        missing = sorted(expected[name] - found)
         all_ok = all_ok and not missing
         table.add_row(name, str(len(report.findings)),
-                      f"{len(EXPECTED[name]) - len(missing)}/{len(EXPECTED[name])}", ", ".join(missing) or "—")
+                      f"{len(expected[name]) - len(missing)}/{len(expected[name])}", ", ".join(missing) or "—")
     console.print(table)
-    console.print(f"[dim]reports written to {out_dir}/[/]", highlight=False)
+    console.print(f"[dim]reports written to {escape(str(out_dir))}/[/]", highlight=False)
     if check and not all_ok:
         console.print("[bold red]demo check failed: some seeded bugs were not caught[/]")
         return EXIT_FINDINGS

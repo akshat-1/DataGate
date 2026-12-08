@@ -27,3 +27,12 @@ def test_clean_demo_fixtures_have_no_high_findings(tmp_path, cfg_factory):
         report = run_audit(str(path), cfg_factory())
         bad = [f for f in report.findings if f.severity.rank >= 2]
         assert not bad, [(f.rule_code, f.summary) for f in bad]
+
+
+def test_semantic_demo_catches_seeded_bugs_offline(tmp_path):
+    from datagate.demo.expected import EXPECTED_SEMANTIC
+
+    assert main(["demo", "--check", "--semantic", "--quiet", "--out-dir", str(tmp_path)]) == 0
+    for name, expected in EXPECTED_SEMANTIC.items():
+        report = AuditReport.model_validate(json.loads((tmp_path / f"demo-{name}.json").read_text()))
+        assert expected <= {f.rule_code for f in report.findings}

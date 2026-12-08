@@ -9,7 +9,7 @@ import typer
 from rich.console import Console
 
 from datagate.cli.main import app
-from datagate.cli.output import plan_outputs, show, write_outputs
+from datagate.cli.output import plan_outputs, show, write_label_suspects, write_outputs
 from datagate.config.loader import resolve_config
 from datagate.core.engine import ProbeSpec, run_audit
 from datagate.core.errors import UsageError
@@ -73,6 +73,11 @@ def audit(
     probe_timeout: float = typer.Option(120.0, "--probe-timeout", help="Seconds before the probe is stopped."),
     allow_gpu: bool = typer.Option(False, "--allow-gpu", help="Let the probe see GPUs (default: CPU only)."),
     target_column: Optional[list[str]] = typer.Option(None, "--target-column", help="Target column(s) for code checks."),  # noqa: UP045
+    semantic: bool = typer.Option(False, "--semantic", help="Embedding checks: semantic leaks, outliers, shift (needs datagate[semantic])."),
+    encoder: Optional[str] = typer.Option(None, "--encoder", help="fastembed (default; downloads a model once) or hashing (no model)."),  # noqa: UP045
+    embeddings: Optional[str] = typer.Option(None, "--embeddings", help="Precomputed embeddings (.parquet sample_id+embedding, or .npz)."),  # noqa: UP045
+    label_noise: bool = typer.Option(False, "--label-noise", help="Rank likely label errors (writes label_suspects.csv next to --out)."),
+    semantic_max_samples: Optional[int] = typer.Option(None, "--semantic-max-samples", help="Embedding sample cap per split."),  # noqa: UP045
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Show every finding with evidence."),
     quiet: bool = typer.Option(False, "--quiet", "-q", help="No terminal report (files are still written)."),
 ) -> int:
@@ -92,6 +97,9 @@ def audit(
         "remote": {"mode": mode, "max_samples": max_samples, "max_download_mb": max_download_mb,
                    "files": _csv_list(remote_files) or None},
         "code": {"target_columns": _csv_list(target_column) or None},
+        "semantic": {"enabled": True if semantic or encoder or embeddings or semantic_max_samples else None,
+                     "encoder": encoder, "embeddings": embeddings, "label_noise": True if label_noise else None,
+                     "max_train": semantic_max_samples, "max_eval": semantic_max_samples},
     }
     cfg = resolve_config(config, overrides)
     formats = _csv_list(fmt) or list(cfg.raw.report.formats)
@@ -104,4 +112,5 @@ def audit(
     if not quiet:
         show(report, console, verbose)
     write_outputs(report, planned, None if quiet else console)
+    write_label_suspects(report, planned, None if quiet else console)
     return report.exit_code

@@ -5,8 +5,9 @@ from __future__ import annotations
 import io
 import os
 import warnings
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 from PIL import Image
@@ -34,6 +35,7 @@ class ImageInfo:
     pixel_hash: int | None = None  # hash of decoded pixels + size + mode (catches lossless re-encodes)
     phash: int | None = None
     dhash: int | None = None
+    pixels: Image.Image | None = field(default=None, compare=False, repr=False)  # RGB copy for encoders
 
 
 @dataclass(frozen=True)
@@ -44,7 +46,11 @@ class TextPrint:
     minhash: np.ndarray | None = None
 
 
-def analyze_image(ref: PayloadRef, max_bytes: int | None, max_pixels: int, hashes: bool = False) -> ImageInfo:
+PIXELS_SIDE = 256
+
+
+def analyze_image(ref: PayloadRef, max_bytes: int | None, max_pixels: int, hashes: bool = False,
+                  keep_pixels: bool = False) -> ImageInfo:
     try:
         data = ref.read_bytes(limit=max_bytes)
     except (BudgetExhausted, KeyboardInterrupt):
@@ -72,10 +78,14 @@ def analyze_image(ref: PayloadRef, max_bytes: int | None, max_pixels: int, hashe
                 if hashes:
                     px = h64(f"{w}x{h}:{mode}".encode() + im.tobytes())
                     ph, dh = phash(im), dhash(im)
+                pixels = None
+                if keep_pixels:
+                    pixels = im.convert("RGB")
+                    pixels.thumbnail((PIXELS_SIDE, PIXELS_SIDE))
     except Exception as exc:
         return ImageInfo(ok=False, error=f"{type(exc).__name__}: {exc}"[:200], nbytes=len(data), content_hash=ch)
     return ImageInfo(ok=True, width=w, height=h, mode=mode, format=fmt, nbytes=len(data), content_hash=ch,
-                     pixel_hash=px, phash=ph, dhash=dh)
+                     pixel_hash=px, phash=ph, dhash=dh, pixels=pixels)
 
 
 def text_prints(texts: list[str | None], minhasher: MinHasher | None, min_chars: int) -> list[TextPrint | None]:
@@ -90,26 +100,32 @@ def text_prints(texts: list[str | None], minhasher: MinHasher | None, min_chars:
 class FeatureExtractor:
     def __init__(self, events: EventSink, *, workers: int | None = None, max_bytes: int | None = None,
                  max_pixels: int = 178_956_970, fingerprints: bool = False, minhash: bool = False,
-                 text_min_chars: int = 40, seed: int = 0) -> None:
+                 text_min_chars: int = 40, seed: int = 0,
+                 keep_pixels: Callable[[str, str], bool] | None = None) -> None:
         self.events = events
         self.fingerprints = fingerprints
         self.minhasher = MinHasher(seed=seed) if minhash else None
         self.text_min_chars = text_min_chars
         self.max_bytes = max_bytes
         self.max_pixels = max_pixels
+        self.keep_pixels = keep_pixels  # (split, sample_id) -> keep a decoded RGB copy (semantic encoders)
         self.workers = workers or min(8, os.cpu_count() or 2)
         self._pool: ThreadPoolExecutor | None = None
 
     def enrich(self, chunk: SampleChunk) -> None:
         if chunk.images is not None and "image" not in chunk.features:
             refs = chunk.images
+            keep = [self.keep_pixels(chunk.split, sid) if self.keep_pixels else False for sid in chunk.sample_ids]
+
+            def run(i: int) -> ImageInfo:
+                return analyze_image(refs[i], self.max_bytes, self.max_pixels, self.fingerprints, keep[i])
+
             if self.workers > 1 and len(refs) > 4:
                 if self._pool is None:
                     self._pool = ThreadPoolExecutor(self.workers, thread_name_prefix="datagate-img")
-                infos = list(self._pool.map(
-                    lambda r: analyze_image(r, self.max_bytes, self.max_pixels, self.fingerprints), refs))
+                infos = list(self._pool.map(run, range(len(refs))))
             else:
-                infos = [analyze_image(r, self.max_bytes, self.max_pixels, self.fingerprints) for r in refs]
+                infos = [run(i) for i in range(len(refs))]
             chunk.features["image"] = infos
             for sid, info in zip(chunk.sample_ids, infos, strict=True):
                 if info.zero_byte:

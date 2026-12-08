@@ -12,6 +12,7 @@ from pathlib import Path
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from datagate.cli.main import app
@@ -20,7 +21,7 @@ from datagate.connectors.remote.budget import stale_temp_dirs
 CORE = ["typer", "rich", "pydantic", "yaml", "pyarrow", "numpy", "PIL", "xxhash", "httpx", "charset_normalizer",
         "jinja2"]
 OPTIONAL = {"torch": "live DataLoader probe (Phase 3)", "torchvision": "transform-aware probe",
-            "fastembed": "semantic checks (Phase 4)", "sklearn": "semantic / label-noise (Phase 4)",
+            "fastembed": "semantic checks (--semantic)", "sklearn": "semantic / label-noise checks",
             "fsspec": "cloud buckets (Phase 5)", "psutil": "loader profiler (Phase 6)"}
 
 
@@ -42,6 +43,14 @@ def collect_checks(network: bool = False) -> list[tuple[str, str, str]]:
     for mod, purpose in OPTIONAL.items():
         v = _version(mod)
         rows.append((f"{mod} (optional)", "ok" if v else "info", f"{v} · {purpose}" if v else f"not installed · {purpose}"))
+
+    from datagate.intelligence.encoders import default_model_cache
+
+    cache = default_model_cache()
+    models = sorted(p.name for p in cache.iterdir() if p.is_dir()) if cache.is_dir() else []
+    rows.append(("semantic models", "ok" if models else "info",
+                 f"{len(models)} cached in {cache}" if models else
+                 f"none cached in {cache} (the first --semantic run downloads one)"))
 
     from datagate.connectors.remote.huggingface import hf_token
 
@@ -91,7 +100,7 @@ def doctor(
     if clean:
         for p in stale_temp_dirs():
             shutil.rmtree(p, ignore_errors=True)
-            console.print(f"[dim]removed {p}[/]", highlight=False)
+            console.print(f"[dim]removed {escape(str(p))}[/]", highlight=False)
     rows = collect_checks(network)
     table = Table(title="DataGate doctor", title_justify="left", header_style="bold")
     table.add_column("check")

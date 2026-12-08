@@ -50,6 +50,20 @@ class CodeConfig(_Strict):
     ignore_rules: list[str] = Field(default_factory=list)
 
 
+class SemanticConfig(_Strict):
+    """Opt-in embedding analyses (`datagate[semantic]`): semantic leaks, outliers, shift, label noise."""
+
+    enabled: bool = False
+    encoder: Literal["fastembed", "hashing"] = "fastembed"
+    text_model: str = "BAAI/bge-small-en-v1.5"
+    image_model: str = "Qdrant/clip-ViT-B-32-vision"
+    embeddings: str | None = None  # precomputed .parquet (sample_id + embedding) or .npz (ids + embeddings)
+    label_noise: bool = False
+    max_train: int = Field(default=20_000, ge=10)
+    max_eval: int = Field(default=5_000, ge=10)
+    model_cache_dir: str | None = None
+
+
 ReportFormat = Literal["terminal", "json", "sarif", "html"]
 
 
@@ -74,6 +88,7 @@ class DataGateConfig(_Strict):
     checks: ChecksConfig = Field(default_factory=ChecksConfig)
     thresholds: dict[str, float] = Field(default_factory=dict)
     code: CodeConfig = Field(default_factory=CodeConfig)
+    semantic: SemanticConfig = Field(default_factory=SemanticConfig)
     report: ReportConfig = Field(default_factory=ReportConfig)
 
     @field_validator("fail_on", mode="before")

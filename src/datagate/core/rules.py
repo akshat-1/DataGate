@@ -219,6 +219,29 @@ _r("PROBE_EVAL_NONDETERMINISTIC", PROBE, HIGH, "Evaluation batches change betwee
 _r("REMOTE_BOUNDED_SCAN", REM, INFO, "Remote scan was bounded",
    "Only part of the remote dataset was scanned; ratios are estimates from the sampled portion.",
    "Re-run with --full-stream (or larger --max-samples/--max-download-mb) for exact results.")
+# ---- semantic (Phase 4, opt-in) ----------------------------------------------------------------
+_r("SEMANTIC_DUP_CROSS_SPLIT", LEAK, HIGH, "Semantic duplicates across splits",
+   "Evaluation samples are near-identical in embedding space to training samples (paraphrases, heavy crops, "
+   "re-renders) although no byte or perceptual hash matched.",
+   "Review the pairs; drop the evaluation copies or re-split by embedding cluster so variants stay together.")
+_r("EMBEDDING_OUTLIER", DIST, INFO, "Embedding outliers",
+   "Samples are far from every training neighbour in embedding space (off-domain, corrupt or mislabeled "
+   "content).", "Inspect the listed samples; remove junk or add similar training data if they are legitimate.")
+_r("CLUSTER_SHIFT", DIST, WARN, "Evaluation cluster missing from training",
+   "A region of embedding space is heavily over-represented in an evaluation split relative to train "
+   "(or absent from train), so evaluation measures a different population.",
+   "Re-split with stratification over clusters, or collect training data for the under-covered region.")
+_r("COVARIATE_SHIFT", DIST, WARN, "Covariate shift between splits",
+   "A classifier separates training from evaluation samples well above chance (out-of-fold ROC AUC), so "
+   "their input distributions differ.",
+   "If unintended, re-split randomly or by the intended unit; if intended (time/domain split), document it.")
+_r("SUSPECTED_LABEL_ERROR", DIST, WARN, "Suspected label errors",
+   "Out-of-fold predictions from kNN and linear probes confidently disagree with the given label "
+   "(confident learning). The ranked list is in details and label_suspects.csv.",
+   "Review the top suspects first; fix or drop confirmed errors and re-audit.")
+_r("SEMANTIC_SKIPPED", DIST, INFO, "Semantic analysis skipped or partial",
+   "An embedding analysis could not run (too few samples, a single split, or embeddings missing for most "
+   "samples).", "Provide more samples, an evaluation split, or embeddings keyed by the report's sample ids.")
 _r("REMOTE_SAMPLING_SKEW", REM, WARN, "Bounded remote sample looks skewed",
    "The bounded remote scan saw suspiciously few classes/splits or long same-label runs (typical of "
    "sorted archives), so findings may not represent the full dataset.",

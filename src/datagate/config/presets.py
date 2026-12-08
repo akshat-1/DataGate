@@ -7,7 +7,7 @@ from typing import Any
 from datagate.core.models import Severity
 
 CHECK_GROUPS = ("integrity", "schema", "exact_dups", "near_dups", "temporal_group", "distribution",
-                "code_static", "probe")
+                "code_static", "probe", "semantic")
 
 BASE_THRESHOLDS: dict[str, float] = {
     "extreme_aspect_ratio": 5.0,
@@ -38,6 +38,22 @@ BASE_THRESHOLDS: dict[str, float] = {
     "shortcut_min_support": 20,
     "shortcut_cramers_v_high": 0.5,
     "shortcut_min_samples": 50,
+    # semantic (Phase 4, opt-in); cosine thresholds are for the default FastEmbed models
+    "semantic_text_cosine": 0.92,
+    "semantic_image_cosine": 0.93,
+    "semantic_min_tokens": 5,
+    "outlier_k": 10,
+    "outlier_iqr_k": 3.0,
+    "outlier_warn_ratio": 0.05,
+    "cluster_shift_ratio": 5.0,
+    "cluster_min_support": 20,
+    "covariate_auc_warn": 0.75,
+    "covariate_auc_high": 0.85,
+    "shift_min_samples": 50,
+    "label_noise_min_class": 5,
+    "label_noise_max_samples": 10_000,
+    "label_noise_warn_ratio": 0.02,
+    "label_noise_max_suspects": 200,
 }
 
 PRESETS: dict[str, dict[str, Any]] = {

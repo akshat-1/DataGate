@@ -4,11 +4,12 @@ DataGate is a local-first, CPU-only **pre-flight auditor for ML datasets and tra
 at a local folder or a remote dataset link, and optionally at your training code and DataLoaders. It catches
 silent data and pipeline problems before you spend GPU hours on a training run.
 
-> **Status: MVP v0.1 (Phases 1–3).** Included:
+> **Status: MVP v0.1 (Phases 1–3) + Phase 4 semantic checks.** Included:
 > - ingestion: local files and remote streaming from HTTP, Hugging Face, Kaggle and Google Drive
 > - data checks: integrity and schema, leakage (exact and near duplicates, temporal, group), label
 >   distribution and shortcuts
 > - a static pipeline-code linter and a live DataLoader probe, linked to the data findings
+> - opt-in embedding checks: semantic duplicates, outliers, distribution shift and label errors
 > - reporting (terminal, JSON, SARIF, offline HTML)
 >
 > See [PLAN.md](PLAN.md) and [PROGRESS.md](PROGRESS.md).
@@ -94,6 +95,34 @@ Linter rules fire only when the train/eval role is clear from names, dict keys, 
 is_train:` branches. Silence one with `# datagate: ignore[RULE]` on the line (or a comment line just above),
 or with `code.ignore_rules` in config.
 
+### Semantic checks (opt-in)
+
+```bash
+pip install 'datagate[semantic]'     # fastembed (ONNX, CPU) + scikit-learn; no torch needed
+datagate audit ./data --semantic                      # text: bge-small-en-v1.5, images: CLIP ViT-B/32
+datagate audit ./data --semantic --label-noise --out report.html   # also writes label_suspects.csv
+datagate audit ./data --embeddings my_embeddings.parquet           # your own vectors (sample_id, embedding)
+datagate audit ./data --semantic --encoder hashing                 # model-free baseline, nothing downloaded
+datagate demo --semantic --check                                   # offline demo of all four checks
+```
+
+| rule | catches | default |
+|---|---|---|
+| `SEMANTIC_DUP_CROSS_SPLIT` | paraphrases, heavy crops and re-renders of training samples in eval splits that no hash matched | HIGH |
+| `EMBEDDING_OUTLIER` | eval samples far from every training neighbour (above Q3 + 3·IQR of train's own distances) | INFO/WARN |
+| `CLUSTER_SHIFT` | an embedding cluster ≥ 5× over-represented in an eval split, or absent from train | WARN |
+| `COVARIATE_SHIFT` | a train-vs-eval classifier reaching out-of-fold ROC AUC ≥ 0.75 (HIGH ≥ 0.85) | WARN/HIGH |
+| `SUSPECTED_LABEL_ERROR` | samples whose out-of-fold kNN + linear-probe predictions confidently disagree with the label (tabular data uses its own features, no model needed) | WARN |
+
+Notes:
+- The first `--semantic` run downloads the ONNX model for the data's modality once into `~/.cache/datagate/models`.
+  That is the only network access the semantic layer makes. `datagate doctor` shows which models are cached.
+- Embeddings are computed for a deterministic sample per split (by default 20,000 train and 5,000 per eval
+  split; `--semantic-max-samples`). Findings from a sample are marked as estimates.
+- Pairs that the exact or near-duplicate hash rules already reported are not repeated.
+- Label-error ranking runs only when the labels are clearly predictable from the features (out-of-fold
+  balanced accuracy at least halfway between chance and perfect); otherwise the report says why it was skipped.
+
 Matching uses multi-index hashing and LSH bands, so it does not compare every pair. It also skips very
 common hash buckets, such as blank images.
 
@@ -119,6 +148,8 @@ dataset: {label_column: target, splits: {train: data/train, test: data/holdout}}
 remote: {max_samples: 50000, files: ["*.parquet"]}
 checks: {disable: [CONSTANT_FEATURE], severity_overrides: {MIXED_IMAGE_MODES: INFO}}
 code: {paths: [src], target_columns: [price], ignore_rules: [EVAL_SHUFFLE_OR_TRAIN_UNSHUFFLED]}
+semantic: {enabled: true, label_noise: true, max_train: 20000, max_eval: 5000}
+thresholds: {semantic_text_cosine: 0.92, covariate_auc_warn: 0.75}
 ```
 
 ## Exit codes
