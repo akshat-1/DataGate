@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections import Counter
 
 import numpy as np
@@ -13,7 +14,10 @@ from datagate.core.findings import make_finding
 from datagate.core.models import Evidence, Finding, Scope, Severity
 from datagate.core.records import Modality
 
-LOW_ENTROPY_DUP_RATE = 0.05  # within-split duplicate rate above which tabular row matches are expected
+
+def chance_explains(observed: int, expected: float | None) -> bool:
+    """Observed identical-row pairs are within what independent low-cardinality columns produce by chance."""
+    return expected is not None and expected >= 0.5 and observed <= 2 * expected + 3 * math.sqrt(expected)
 
 
 class ExactDuplicateDetector(Detector):
@@ -62,6 +66,9 @@ class ExactDuplicateDetector(Detector):
         short_clusters = 0
         short_ev: list[Evidence] = []
         is_text = st.modality == Modality.TEXT
+        within_pairs: Counter[int] = Counter()
+        cross_pair_n: Counter[tuple[int, int]] = Counter()
+        conflict_spans: list[tuple[set[int], set[tuple[int, int]]]] = []
 
         for s, e in zip(starts.tolist(), ends.tolist(), strict=True):
             members = idx[s:e]
@@ -74,6 +81,13 @@ class ExactDuplicateDetector(Detector):
                     short_ev.append(pair_evidence(st, int(members[0]), int(members[1]),
                                                   f"repeated {len(members)}x", False))
                 continue
+            per_split = Counter(int(split[m]) for m in members.tolist())
+            codes = sorted(per_split)
+            for sc in codes:
+                within_pairs[sc] += per_split[sc] * (per_split[sc] - 1) // 2
+            span = {(a, b) for i, a in enumerate(codes) for b in codes[i + 1:]}
+            for a, b in span:
+                cross_pair_n[(a, b)] += per_split[a] * per_split[b]
             first_by_split: dict[int, int] = {}
             for m in members.tolist():
                 sc = int(split[m])
@@ -96,6 +110,7 @@ class ExactDuplicateDetector(Detector):
             labs = {int(label[m]) for m in members.tolist()} - {NO_LABEL}
             if len(labs) > 1:
                 conflict_clusters += 1
+                conflict_spans.append(({sc for sc in codes if per_split[sc] > 1}, span))
                 conflict_affected += len(members)
                 if len(conflict_ev) < cap:
                     a = int(members[0])
@@ -106,10 +121,26 @@ class ExactDuplicateDetector(Detector):
 
         n_valid = int(valid.sum())
         tabular = st.modality in (Modality.TABULAR, Modality.TIMESERIES)
-        n_feat = len(st.row_feature_cols or ())
-        low_entropy = tabular and (within_extra / max(1, n_valid) > LOW_ENTROPY_DUP_RATE or n_feat < 3)
-        entropy_note = (f"rows have only {n_feat} feature column(s) / {within_extra / max(1, n_valid):.1%} "
-                        "within-split duplicates, so identical rows are expected by chance; severity lowered")
+        chance_within: dict[int, bool] = {}
+        chance_cross: dict[tuple[int, int], bool] = {}
+        expected_cross = observed_cross = 0.0
+        if tabular:
+            n_by_split = Counter(split[valid].tolist())
+            for sc, obs in within_pairs.items():
+                if obs:
+                    exp = st.chance_pairs(sc, sc, n_by_split[sc], n_by_split[sc])
+                    chance_within[sc] = chance_explains(obs, exp)
+            for (a, b), obs in cross_pair_n.items():
+                exp = st.chance_pairs(a, b, n_by_split[a], n_by_split[b])
+                chance_cross[(a, b)] = chance_explains(obs, exp)
+                expected_cross += exp or 0.0
+                observed_cross += obs
+        cross_by_chance = bool(chance_cross) and all(chance_cross.values())
+        conflict_by_chance = tabular and bool(conflict_spans) and all(
+            all(chance_within.get(sc, False) for sc in ws) and all(chance_cross.get(pr, False) for pr in cs)
+            for ws, cs in conflict_spans)
+        entropy_note = ("the feature columns have few distinct values, so identical rows are expected by chance "
+                        "(independent-column estimate); severity lowered")
         unit = "rows" if tabular else "samples"
         out: list[Finding] = []
         if within_extra:
@@ -126,9 +157,11 @@ class ExactDuplicateDetector(Detector):
             sev = None
             if tabular:
                 details["feature_columns"] = list(st.row_feature_cols or ())
-                if low_entropy:
+                if cross_by_chance:
                     sev = Severity.WARN
                     details["note"] = entropy_note
+                    details["chance_pairs_expected"] = round(expected_cross, 1)
+                    details["pairs_observed"] = int(observed_cross)
             eval_total = sum(v for k, v in ctx.split_counts.items() if k != _first_split(st))
             out.append(make_finding(
                 rule,
@@ -143,8 +176,8 @@ class ExactDuplicateDetector(Detector):
                 "CONFLICTING_LABEL_DUP",
                 f"{conflict_clusters} groups of identical {unit} ({conflict_affected} {unit}) carry different labels",
                 affected_count=conflict_affected, total=n_valid, evidence=conflict_ev, max_evidence=cap,
-                severity=Severity.WARN if low_entropy else None,
-                details={"clusters": conflict_clusters, **({"note": entropy_note} if low_entropy else {})},
+                severity=Severity.WARN if conflict_by_chance else None,
+                details={"clusters": conflict_clusters, **({"note": entropy_note} if conflict_by_chance else {})},
             ))
         if short_affected:
             out.append(make_finding(

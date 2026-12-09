@@ -44,6 +44,46 @@ class _Grow:
         return self.buf[: self.n]
 
 
+ENTROPY_MAX_DISTINCT = 8192  # value counts per column and split stop growing past this many distinct values
+
+
+class ColumnCounts:
+    """Value counts of one feature column within one split, for estimating chance row collisions."""
+
+    __slots__ = ("counts", "frozen", "rows", "values")
+
+    def __init__(self) -> None:
+        self.values = np.zeros(0, dtype=np.uint64)
+        self.counts = np.zeros(0, dtype=np.int64)
+        self.rows = 0
+        self.frozen = False
+
+    def add(self, values: np.ndarray) -> None:
+        if self.frozen or len(values) == 0:
+            return
+        u, c = np.unique(values, return_counts=True)
+        merged, inv = np.unique(np.concatenate((self.values, u)), return_inverse=True)
+        self.counts = np.bincount(inv, weights=np.concatenate((self.counts, c)), minlength=len(merged)).astype(np.int64)
+        self.values = merged
+        self.rows += len(values)
+        self.frozen = len(merged) > ENTROPY_MAX_DISTINCT
+
+    def collision(self) -> float:
+        """Unbiased P(two distinct rows share this column's value)."""
+        m = self.rows
+        if m < 2:
+            return 1.0
+        k = self.counts.astype(np.float64)
+        return float((k * (k - 1)).sum() / (m * (m - 1)))
+
+    def match(self, other: ColumnCounts) -> float:
+        """P(a row of this split and a row of `other` share this column's value)."""
+        if self.rows == 0 or other.rows == 0:
+            return 1.0
+        _, ia, ib = np.intersect1d(self.values, other.values, assume_unique=True, return_indices=True)
+        return float((self.counts[ia].astype(np.float64) * other.counts[ib]).sum() / (self.rows * other.rows))
+
+
 class FingerprintStore(Detector):
     """Collects split/label codes and content fingerprints for every scanned sample.
 
@@ -77,6 +117,7 @@ class FingerprintStore(Detector):
         self.short_chars = 20
         self.short_tokens = 4
         self.row_feature_cols: tuple[str, ...] | None = None
+        self.col_counts: dict[int, dict[str, ColumnCounts]] = {}  # split code -> feature column -> value counts
 
     # ---------------------------------------------------------------------------------------
     def code_split(self, split: str) -> int:
@@ -146,7 +187,11 @@ class FingerprintStore(Detector):
             if self.row_feature_cols is None:
                 self.row_feature_cols = tuple(sorted(cols))
             if cols:
-                content, valid = row_hashes(chunk.table, cols, self.float_decimals)
+                per_col: dict[str, np.ndarray] = {}
+                content, valid = row_hashes(chunk.table, cols, self.float_decimals, column_values=per_col)
+                counts = self.col_counts.setdefault(self._split_code[chunk.split], {})
+                for col, values in per_col.items():
+                    counts.setdefault(col, ColumnCounts()).add(values[valid])
 
         self.content.extend(content)
         self.valid.extend(valid)
@@ -161,6 +206,18 @@ class FingerprintStore(Detector):
         return []
 
     # ---- helpers for detectors -------------------------------------------------------------
+    def chance_pairs(self, a: int, b: int, n_a: int, n_b: int) -> float | None:
+        """Expected identical-row pairs by chance (columns assumed independent) within split `a` (a == b) or
+        between splits a and b; None when the splits hash different column sets (rows can never match)."""
+        ca, cb = self.col_counts.get(a), self.col_counts.get(b)
+        if not ca or not cb or set(ca) != set(cb):
+            return None
+        p = 1.0
+        for col, counts in ca.items():
+            p *= counts.collision() if a == b else counts.match(cb[col])
+        pairs = n_a * (n_a - 1) / 2 if a == b else n_a * n_b
+        return pairs * p
+
     @property
     def size(self) -> int:
         return len(self.sample_ids)

@@ -10,3 +10,5 @@ dist/
 .hypothesis/
 datagate-demo/
 datagate-report.*
+datagate-benchmark/
+benchmarks/public_audits/*.json

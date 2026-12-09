@@ -215,3 +215,40 @@ Peak RSS ≈ 430 MB, running all three in one process.
 - `fastembed` is not installed in the shared dev venv (adding it could upgrade shared packages), so the real-model path is covered by a fake-module adapter test plus an opt-in `-m live` test that is skipped here. The 0.92/0.93 thresholds are the plan's values and have not been calibrated locally.
 - Time series get label-noise analysis only; shift checks would flag intended temporal splits.
 - Only train-vs-eval pairs are compared (not val-vs-test).
+
+## Phase 5: Advanced remote, cloud, CI diff, fix, benchmarks (OPT-03…07)
+
+| Task | Status | Main modules | Tests |
+|---|---|---|---|
+| P5.1 Archive peeking & sampling:<br>• remote ZIP: stratified pick per (split, class) by seeded hash, coalesced Range reads<br>• uncompressed `.tar` indexed over Range (local and remote; falls back to streaming past 50k members)<br>• WebDataset brace-expanded shard sets, evenly spaced shards, `.cls/.label/.json` joins<br>• multi-Parquet row-group planning across shards | ✅ | `connectors/{filetree,dataset,readers}.py`, `remote/webdataset.py` | `test_remote_archives.py` |
+| P5.2 Cloud & resilience:<br>• `s3://` `gs://` `az://` `abfs://` via fsspec (`datagate[cloud]`), default credential chains, `--anon`<br>• retry policy: 429/5xx/resets, full jitter, `Retry-After`, 6 attempts / 90 s, then `RateLimited` | ✅ | `remote/{cloud_store,http_client}.py` | `test_cloud.py`, `test_retry.py` |
+| P5.3 Fingerprint cache (SQLite) + `UPSTREAM_DRIFT`; `datagate cache info/clear`; `datagate ci-diff` (stable keys, worsened rule, schema/label-TVD deltas, benign growth, Markdown/JSON) | ✅ | `remediation/{fingerprint_cache,ci_diff}.py` | `test_fingerprint_cache.py`, `test_ci_diff.py` |
+| P5.4 `datagate fix`: exclusions, dedup/group/time re-splits (`--keep`, `--ratios`, `--embargo`), `code_fixes.diff`; `audit --manifest/--exclude` apply them virtually | ✅ | `remediation/{fixer,code_patches,overrides}.py` | `test_fix.py` |
+| P5.5 `datagate benchmark`: 50 seeded scenarios (8 integrity, 9 leakage, 5 distribution, 6 remote, 7 code, 5 probe, 10 clean controls), each in its own subprocess with a private HOME and no credentials; `scorecard.json/md`; opt-in public-audit template | ✅ | `bench/{scenarios,worker,runner,public_audit}.py`, `benchmarks/` | `test_benchmark.py` |
+
+### Test results (2026-12-09)
+- `pytest`: **281 passed** in about 80 s (1 perf and 1 live test deselected). Offline, CUDA hidden.
+- `ruff`: clean. `mypy src`: no issues in 112 files.
+
+### Exit gate
+- ✅ RemoteZip mock (10 classes × 200 JPEGs, budget 100 samples): every class sampled, under 15% of the archive bytes read.
+- ✅ `ci-diff`: benign growth passes and injected leakage fails, both for local datasets and over the mock remote.
+- ✅ `fix` → re-audit with `--manifest/--exclude`: zero leakage findings for the group, dedup, time (+embargo) and conflicting-label cases; SHA-256 of every original file unchanged. Generated code patches apply with `patch -p1`, still parse, and clear the patched findings. The `seed_worker` helper was checked with real torch workers: distinct streams per worker, reproducible across runs.
+- ✅ `datagate benchmark` offline: **50/50 scenarios, recall 100% (40/40), benign false-positive rate 0% (0/10)**. The deterministic part of `scorecard.json` is byte-identical across runs and job counts.
+
+### Benchmarks (`datagate benchmark -j 1`, this machine)
+- 28 s for all 50 scenarios (7 s with `-j 8`). Median wall time 0.5 s per scenario, most of it interpreter and import start-up.
+- Peak RSS per worker: 113–167 MiB.
+
+### Design notes / edge cases
+- **The benchmark found a real false positive.** Tabular rows that keep only a few low-cardinality columns collide by chance. The old guard (fewer than 3 feature columns, or a within-split duplicate rate above 5%, taken globally) missed this when one split had fewer columns, so it reported CRITICAL `CONFLICTING_LABEL_DUP`. The same fixed 5% rule also downgraded a real bug (10% duplicated continuous rows). It is replaced by an expected-chance estimate: per split and column, the value counts give a collision probability; the expected chance pairs are C(n,2)·Πq (or n_a·n_b·Πp_ab across splits). Findings are downgraded to WARN only when the observed pairs are within 2·E + 3·√E. Regression tests cover both directions.
+- Benchmark scenarios live in the package (`datagate.bench`), so the installed CLI can run them. The mock server and provider emulators moved to `datagate.testing` for the same reason; `tests/support` re-exports them.
+- Benchmark workers strip `HF_*`, `KAGGLE_*`, `GOOGLE_*`, `AWS_*`, `AZURE_*` and `DATAGATE_*` variables and get a private HOME, so real tokens and caches never reach a run.
+- Code patches are conservative. Anything ambiguous (multi-line transforms, fit-before-split, target columns) gets a `TODO(datagate fix)` comment or is listed as needing a manual fix.
+
+### Known limitations
+- No mid-scan `--resume`: detector state is not serializable without pickle. Unchanged sources are skipped through the fingerprint cache instead.
+- `s3fs`/`gcsfs`/`adlfs`/`moto` are not installed in the shared venv (installing could upgrade shared packages). Cloud support is covered by fsspec `memory://` contract tests.
+- Kaggle and Drive expose only weak validators (size or name), so their cache entries are never reused as unchanged, and drift is judged on content hashes.
+- When one split is small, the per-split sample quotas are not redistributed to the others.
+- Private Google Drive (service account / ADC) is not implemented; Drive files must be shared by link.

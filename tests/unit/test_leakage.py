@@ -242,3 +242,28 @@ def test_filename_groups_inferred_only_when_plausible(tmp_path, cfg_factory):
     assert g.details["shared_groups"] == 3 and g.severity.value == "WARN"  # inferred from names -> WARN
     cfg = cfg_factory(dataset={"group_pattern": r"^(?P<g>patient\d+)_"})
     assert _by_rule(run_audit(str(tmp_path), cfg))["GROUP_OVERLAP"][0].severity.value == "CRITICAL"
+
+
+def test_chance_collisions_in_one_split_are_not_critical(tmp_path, cfg_factory):
+    # val keeps only two low-cardinality columns: identical rows with different labels happen by chance
+    rng = np.random.RandomState(3)
+    train = "".join(f"{i},{rng.randint(18, 90)},{rng.lognormal(10, .5):.2f},{'abcd'[rng.randint(4)]},{'ny'[i % 2]}\n"
+                    for i in range(300))
+    val = "".join(f"{i},{rng.randint(18, 90)},{'abcd'[rng.randint(4)]},{'ny'[i % 2]}\n" for i in range(1000, 1080))
+    _write(tmp_path / "train.csv", "id,age,income,city,label\n" + train)
+    _write(tmp_path / "val.csv", "id,age,city,label\n" + val)
+    rules = _by_rule(run_audit(str(tmp_path), cfg_factory()))
+    conflict = rules["CONFLICTING_LABEL_DUP"][0]
+    assert conflict.severity.value == "WARN" and "expected by chance" in conflict.details["note"]
+
+
+def test_many_real_duplicates_of_continuous_rows_stay_high(tmp_path, cfg_factory):
+    # 10% duplicated rows used to look "low entropy" under a fixed duplicate-rate rule
+    rng = np.random.RandomState(4)
+    rows = [f"{rng.normal():.5f},{rng.normal():.5f},{'ab'[i % 2]}" for i in range(400)]
+    train = rows + rows[:40]
+    test = [f"{rng.normal():.5f},{rng.normal():.5f},{'ab'[i % 2]}" for i in range(80)] + rows[40:50]
+    _write(tmp_path / "train.csv", "x1,x2,label\n" + "".join(r + "\n" for r in train))
+    _write(tmp_path / "test.csv", "x1,x2,label\n" + "".join(r + "\n" for r in test))
+    rules = _by_rule(run_audit(str(tmp_path), cfg_factory()))
+    assert rules["TABULAR_ROW_DUP_CROSS_SPLIT"][0].severity.value == "HIGH"

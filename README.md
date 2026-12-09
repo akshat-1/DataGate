@@ -133,6 +133,59 @@ them with flags such as `--label-column`, or in config.
 Every remote report carries a **Scan Coverage Badge** (`Remote Full Stream`, `Remote Bounded Sample` or
 `Metadata Only`; `Code Only` for `check-code`/`probe`). Findings from a bounded scan are marked as estimates, not observed facts.
 
+### Large archives, buckets and shards
+
+```bash
+datagate audit https://example.com/images.zip --max-samples 2000   # stratified per split/class over Range reads
+datagate audit "https://example.com/shards/train-{0000..0099}.tar"  # WebDataset: evenly spaced shards
+pip install 'datagate[cloud]'
+datagate audit s3://bucket/dataset/ --anon                          # also gs:// az:// abfs:// (default credential chains)
+```
+
+ZIP central directories and uncompressed `.tar` headers are read over HTTP Range requests, so a bounded scan
+samples every class without downloading the archive. `.tar.gz` cannot be seeked, so it is streamed in order;
+a bounded scan of a class-sorted stream is flagged with `REMOTE_SAMPLING_SKEW`. Transient errors (429, 5xx,
+resets) are retried with jittered backoff that honours `Retry-After`.
+
+### CI: caching and report diffs
+
+```bash
+datagate audit hf://datasets/org/name --cache-dir .datagate-cache --out new.json   # unchanged sources are not re-read
+datagate ci-diff base.json new.json --fail-on new:HIGH,schema-change,leakage-increase --markdown pr-comment.md
+datagate cache info --cache-dir .datagate-cache
+```
+
+The cache stores per-sample fingerprints, never media or text. A report is reused only when every file's
+validator (ETag, LFS oid, CRC or mtime) is strong and unchanged. When the same pinned source returns different
+content, the audit reports `UPSTREAM_DRIFT`. `ci-diff` matches findings by rule and scope, so findings that only
+grew with the data are not reported as new. It also reports per-split counts, schema changes and label-distribution
+shift, and labels plain growth as expected.
+
+### Fixing what was found
+
+```bash
+datagate fix ./data --report report.json --out-dir fixes/ --code ./src   # --strategy auto|group|time|dedup
+datagate audit ./data --manifest fixes/splits_manifest.csv --exclude fixes/exclude_ids.json   # verify
+cd src && patch -p1 < ../fixes/code_fixes.diff                           # after reviewing the patch
+```
+
+`fix` never modifies data or code. It writes `exclude_ids.json` (conflicting-label duplicates and cross-split
+copies; `--keep train|eval` chooses which copy stays), `splits_manifest.csv` (a leak-free re-split that keeps
+duplicate clusters and groups together, or cuts by time with an optional `--embargo`), and a unified diff with
+conservative patches for the static code findings.
+
+### Benchmark
+
+```bash
+datagate benchmark --out bench/ -j 8          # 50 seeded scenarios + clean controls, fully offline
+datagate benchmark --list --only remote       # filter by name glob or category
+```
+
+Each scenario runs in its own subprocess, with no credentials and a private HOME. `scorecard.md` reports recall
+per rule, the false-positive rate on clean controls, wall time and peak memory. `scorecard.json` is reproducible
+for a given seed, except for its `perf` block. `benchmarks/run_public_audit.py` (opt-in, live) turns an audit of
+a public dataset into a page from `benchmarks/public_audits/TEMPLATE.md`.
+
 ## Presets and configuration
 
 | preset | checks | remote caps | fails on |
@@ -164,6 +217,7 @@ Credentials are read only from standard locations:
 - `HF_TOKEN` (or `~/.cache/huggingface/token`)
 - `KAGGLE_USERNAME`/`KAGGLE_KEY` (or `~/.kaggle/kaggle.json`)
 - `GOOGLE_API_KEY`, which is optional and only used to list Drive folders with file sizes
+- cloud buckets: the standard AWS, Google Cloud and Azure credential chains (or `--anon` for public buckets)
 
 They are never accepted as flags, and they are scrubbed from every log and report. Query-string secrets in
 URLs, such as signed download URLs, are redacted too.

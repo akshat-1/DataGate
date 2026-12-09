@@ -50,6 +50,7 @@ def _root(
 
 
 from datagate.cli import audit as _audit  # noqa: E402,F401  (registers commands)
+from datagate.cli import benchmark_cmd as _benchmark_cmd  # noqa: E402,F401
 from datagate.cli import cache_cmd as _cache_cmd  # noqa: E402,F401
 from datagate.cli import ci_diff_cmd as _ci_diff_cmd  # noqa: E402,F401
 from datagate.cli import code_cmds as _code_cmds  # noqa: E402,F401

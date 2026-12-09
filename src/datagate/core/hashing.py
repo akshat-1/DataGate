@@ -245,8 +245,10 @@ def column_hash(arr: pa.ChunkedArray | pa.Array, decimals: int) -> tuple[np.ndar
     return out, valid
 
 
-def row_hashes(table: pa.Table, columns: list[str], decimals: int) -> tuple[np.ndarray, np.ndarray]:
-    """Order-independent hash of the given columns per row; also returns rows having any non-null value."""
+def row_hashes(table: pa.Table, columns: list[str], decimals: int, *,
+               column_values: dict[str, np.ndarray] | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """Order-independent hash of the given columns per row; also returns rows having any non-null value.
+    When `column_values` is given it receives each hashed column's normalized per-value hashes."""
     n = table.num_rows
     acc = np.zeros(n, dtype=U64)
     any_valid = np.zeros(n, dtype=bool)
@@ -256,6 +258,8 @@ def row_hashes(table: pa.Table, columns: list[str], decimals: int) -> tuple[np.n
         if res is None:
             continue
         values, valid = res
+        if column_values is not None:
+            column_values[col] = values
         acc = acc + _splitmix(values ^ U64(h64(col)))  # sum of per-column mixes: column-order independent
         any_valid |= valid
     return _splitmix(acc), any_valid
