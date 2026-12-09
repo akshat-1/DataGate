@@ -14,7 +14,6 @@ import platform
 import shutil
 import statistics
 import subprocess
-import sys
 import time
 from collections import Counter
 from collections.abc import Callable, Sequence
@@ -24,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 import datagate
+from datagate._launch import module_command
 from datagate.bench.scenarios import CATEGORIES, SCENARIOS, Scenario
 
 SCHEMA = "datagate.scorecard/1"
@@ -71,7 +71,7 @@ def _run_one(scenario: Scenario, work_root: Path, seed: int, timeout: float, kee
     workdir = work_root / scenario.name
     shutil.rmtree(workdir, ignore_errors=True)
     (workdir / "home").mkdir(parents=True)
-    cmd = [sys.executable, "-m", "datagate.bench.worker", scenario.name, str(workdir), str(seed)]
+    cmd = [*module_command("datagate.bench.worker"), scenario.name, str(workdir), str(seed)]
     t0 = time.perf_counter()
     try:
         proc = subprocess.run(cmd, cwd=workdir, env=worker_env(workdir / "home"), capture_output=True, text=True,

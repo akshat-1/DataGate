@@ -1,0 +1,141 @@
+name: release
+
+# Push a tag `vX.Y.Z` (matching pyproject's version) to build, verify and publish a GitHub release:
+#   - Python wheel + sdist (pure Python: one wheel for every OS), install-tested on Linux/macOS/Windows
+#   - standalone `datagate` executables (PyInstaller) per platform, each smoke-tested on its own runner
+#   - SHA256SUMS.txt
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to (re)build the release for, e.g. v0.1.0"
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  CUDA_VISIBLE_DEVICES: ""
+  PYTHONUTF8: "1"
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+
+jobs:
+  dist:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: astral-sh/setup-uv@v5
+      - id: ver
+        name: check the tag matches the package version
+        run: |
+          v=$(python3 -c "import tomllib;print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
+          test "v$v" = "$TAG" || { echo "tag $TAG does not match version $v"; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+      - run: uv build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-dist
+          path: dist/*
+
+  wheel-test:
+    needs: dist
+    name: wheel (${{ matrix.os }}, py${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python: ["3.10", "3.13"]
+    steps:
+      - uses: astral-sh/setup-uv@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: python-dist
+          path: dist
+      - run: uv venv --python ${{ matrix.python }}
+      - name: install the wheel (not the source tree)
+        shell: bash
+        run: uv pip install dist/*.whl
+      - run: uv run --no-sync --no-project datagate --version
+      - run: uv run --no-sync --no-project datagate demo --check --quiet --out-dir demo-out
+
+  exe:
+    needs: dist
+    name: exe (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, platform: linux-x86_64 }       # older glibc: runs on more distros
+          - { os: ubuntu-22.04-arm, platform: linux-arm64 }
+          - { os: macos-latest, platform: macos-arm64 }
+          - { os: windows-latest, platform: windows-x86_64 }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: astral-sh/setup-uv@v5
+      - run: uv venv --python 3.12
+      - run: uv pip install . pyinstaller
+      - run: uv run --no-sync python packaging/build_exe.py --dist dist-exe
+      - name: smoke test (clean HOME, no Python on the path it could fall back to)
+        shell: bash
+        run: |
+          exe=dist-exe/datagate; [ -f dist-exe/datagate.exe ] && exe=dist-exe/datagate.exe
+          mkdir -p smoke-home
+          HOME=$PWD/smoke-home USERPROFILE=$PWD/smoke-home "$exe" --version
+          HOME=$PWD/smoke-home USERPROFILE=$PWD/smoke-home "$exe" demo --check --quiet --out-dir smoke-demo
+          HOME=$PWD/smoke-home USERPROFILE=$PWD/smoke-home "$exe" doctor
+      - name: package
+        shell: bash
+        run: |
+          name=datagate-${{ needs.dist.outputs.version }}-${{ matrix.platform }}
+          mkdir -p out "$name"
+          cp LICENSE README.md "$name"/
+          if [ -f dist-exe/datagate.exe ]; then
+            cp dist-exe/datagate.exe "$name"/
+            7z a -tzip "out/$name.zip" "$name" > /dev/null
+          else
+            cp dist-exe/datagate "$name"/ && chmod +x "$name/datagate"
+            tar -czf "out/$name.tar.gz" "$name"
+          fi
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exe-${{ matrix.platform }}
+          path: out/*
+
+  publish:
+    needs: [dist, wheel-test, exe]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: checksums
+        run: |
+          cd artifacts && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - name: create or update the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          notes=packaging/release-notes/$TAG.md
+          [ -f "$notes" ] || notes=/dev/null
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" artifacts/* --clobber
+          else
+            gh release create "$TAG" artifacts/* --title "DataGate $TAG" --notes-file "$notes" --verify-tag
+          fi

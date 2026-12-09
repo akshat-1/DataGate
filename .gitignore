@@ -12,3 +12,7 @@ datagate-demo/
 datagate-report.*
 datagate-benchmark/
 benchmarks/public_audits/*.json
+
+# standalone executable builds
+dist-exe/
+build-exe/

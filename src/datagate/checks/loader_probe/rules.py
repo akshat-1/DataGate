@@ -19,9 +19,18 @@ IGNORE_INDEX = -100.0
 
 
 def _finding(rule: str, loader: str, summary: str, details: dict[str, Any], severity: Severity | None = None,
-             splits: tuple[str, ...] = (), aspect: str = "") -> Finding:
-    return make_finding(rule, summary, affected_count=1, details=details, severity=severity,
+             splits: tuple[str, ...] = (), aspect: str = "", fix: str | None = None) -> Finding:
+    return make_finding(rule, summary, affected_count=1, details=details, severity=severity, fix=fix,
                         scope=Scope(splits=splits or (loader,), column=f"probe:{aspect}" if aspect else "probe"))
+
+
+def _import_hint(e: dict[str, Any]) -> str | None:
+    """Standalone executables cannot import the user's packages (torch, ...): say so instead of a bare error."""
+    from datagate._launch import FROZEN_IMPORT_HINT, is_frozen
+
+    if is_frozen() and e.get("type") in ("ModuleNotFoundError", "ImportError"):
+        return FROZEN_IMPORT_HINT
+    return None
 
 
 def _is_float(dtypes: list[str]) -> bool:
@@ -44,7 +53,7 @@ def per_loader(ld: dict[str, Any]) -> list[Finding]:
         out.append(_finding("PROBE_LOADER_ERROR", name,
                             f"loader '{name}' raised {e['type']}: {e['message'][:160]}"
                             + (f" (at {e['where']})" if e.get("where") else ""),
-                            {"error": e, "batches_before_error": ld["batches"]}))
+                            {"error": e, "batches_before_error": ld["batches"]}, fix=_import_hint(e)))
     if ld["batches"] == 0 and not ld.get("error"):
         out.append(_finding("PROBE_EMPTY_LOADER", name, f"loader '{name}' yielded no batches", {}))
     inp, lab = ld["input"], ld["label"]
@@ -190,7 +199,8 @@ def probe_findings(result: dict[str, Any], extra_norms: list[tuple[str, list[flo
         e = result["setup_error"]
         return [_finding("PROBE_LOADER_ERROR", "<setup>",
                          f"building the loaders failed: {e['type']}: {e['message'][:200]}"
-                         + (f" (at {e['where']})" if e.get("where") else ""), {"error": e})]
+                         + (f" (at {e['where']})" if e.get("where") else ""), {"error": e},
+                         fix=_import_hint(e))]
     loaders = result.get("loaders", [])
     out: list[Finding] = []
     for ld in loaders:

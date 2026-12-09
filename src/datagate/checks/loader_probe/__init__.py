@@ -5,11 +5,11 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from datagate._launch import module_command
 from datagate.checks.loader_probe.rules import probe_findings
 from datagate.checks.loader_probe.runner import RESULT_MARKER, collect, name_loaders
 from datagate.core.findings import make_finding
@@ -37,7 +37,7 @@ def run_probe(target: str, *, batches: int = 10, pythonpath: list[str] | None = 
     env["PYTHONPATH"] = os.pathsep.join([*paths, env.get("PYTHONPATH", "")]).rstrip(os.pathsep)
     config = {"target": target, "pythonpath": paths, "kwargs": kwargs or {}, "batches": batches, "det_batches": 3}
     try:
-        proc = subprocess.run([sys.executable, "-m", "datagate.checks.loader_probe.runner"],
+        proc = subprocess.run(module_command("datagate.checks.loader_probe.runner"),
                               input=json.dumps(config), capture_output=True, text=True, timeout=timeout, env=env,
                               check=False)
     except subprocess.TimeoutExpired:

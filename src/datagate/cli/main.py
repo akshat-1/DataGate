@@ -94,6 +94,10 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def run() -> None:
+    from datagate._launch import dispatch
+
+    if dispatch(sys.argv):  # helper subprocess of a standalone executable
+        return
     sys.exit(main())
 
 

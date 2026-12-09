@@ -5,11 +5,11 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from datagate._launch import module_command
 from datagate.checks.loader_probe.runner import RESULT_MARKER
 from datagate.core.findings import make_finding
 from datagate.core.models import Finding, Scope
@@ -39,7 +39,7 @@ def run_profile(target: str, *, batches: int = 30, pythonpath: list[str] | None 
               "step_ms": step_ms, "sweep": list(sweep or []), "allow_gpu": allow_gpu}
     scope = Scope(splits=("<profile>",), column="profile")
     try:
-        proc = subprocess.run([sys.executable, "-m", "datagate.profiler.instrument"], input=json.dumps(config),
+        proc = subprocess.run(module_command("datagate.profiler.instrument"), input=json.dumps(config),
                               capture_output=True, text=True, timeout=timeout, env=env, check=False)
     except subprocess.TimeoutExpired:
         return ProfileResult(target, [make_finding(
