@@ -34,9 +34,9 @@ def test_parquet_footer_reads_only_a_fraction(server):
 
 
 def test_auth_header_not_forwarded_across_hosts(server):
-    from tests.support.mock_http import MockServer
+    from tests.support.mock_http import other_host_server
 
-    other = MockServer(host="127.0.0.2").start()
+    other = other_host_server()
     try:
         _check_redirect(server, other)
     finally:

@@ -7,6 +7,7 @@ redirects, slow/stalling bodies, HEAD, and a request log for byte accounting ass
 from __future__ import annotations
 
 import re
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -44,8 +45,9 @@ class LoggedRequest:
 
 
 class MockServer:
-    def __init__(self, host: str = "127.0.0.1") -> None:
+    def __init__(self, host: str = "127.0.0.1", url_host: str | None = None) -> None:
         self.host = host
+        self.url_host = url_host or host  # name used in URLs (may differ from the bind address)
         self.routes: dict[str, Route] = {}
         self.log: list[LoggedRequest] = []
         self._lock = threading.Lock()
@@ -75,7 +77,7 @@ class MockServer:
 
     @property
     def base(self) -> str:
-        return f"http://{self.host}:{self.port}"
+        return f"http://{self.url_host}:{self.port}"
 
     def url(self, path: str) -> str:
         return self.base + path
@@ -167,3 +169,15 @@ class MockServer:
                 send(206, body[start:end + 1], {**base_headers, "Content-Range": f"bytes {start}-{end}/{size}"})
                 return
         send(200, body, base_headers)
+
+
+def other_host_server() -> MockServer:
+    """A second mock server that clients see as a *different host* than 127.0.0.1.
+
+    Linux and Windows route all of 127.0.0.0/8 to loopback, so 127.0.0.2 works; macOS only configures
+    127.0.0.1, so there the server binds 127.0.0.1 and is addressed as "localhost".
+    """
+    if sys.platform == "darwin":
+        return MockServer(url_host="localhost").start()
+    return MockServer(host="127.0.0.2").start()
+

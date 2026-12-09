@@ -11,6 +11,9 @@ from datagate.cli.main import main
 from datagate.core import errors
 from datagate.core.rules import RULES
 
+# full benchmark runs take ~30 s on Linux but several minutes on hosted macOS/Windows runners
+pytestmark = pytest.mark.timeout(900)
+
 JOBS = min(8, os.cpu_count() or 1)
 
 

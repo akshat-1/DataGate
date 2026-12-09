@@ -41,7 +41,7 @@ def info(cache_dir: Optional[str] = typer.Option(None, "--cache-dir")) -> None: 
         data = cache.info()
     console.print(f"[bold]{escape(data['path'])}[/]: {data['sources']} source(s), {data['reports']} report(s), "
                   f"{data['samples']} sample fingerprints, {data['size_bytes'] / 1e6:.1f} MB "
-                  f"(cap {data['max_bytes'] / 1e6:.0f} MB)", soft_wrap=True)
+                  f"(cap {data['max_bytes'] / 1e6:.0f} MB)", soft_wrap=True, highlight=False)
     if data["entries"]:
         table = Table("source", "files", "last audit")
         for e in data["entries"]:

@@ -8,12 +8,12 @@ from datagate.core.engine import run_audit
 from datagate.core.errors import AuthRequired, PrivateOrDeleted, RateLimited, RulesNotAccepted
 from tests.support.fake_hosts import mount_gdrive_file, mount_gdrive_folder, mount_kaggle
 from tests.support.fixtures import csv_bytes, parquet_bytes, png_bytes, tabular_table
-from tests.support.mock_http import MockServer
+from tests.support.mock_http import other_host_server
 
 
 @pytest.fixture
 def storage():
-    s = MockServer(host="127.0.0.2").start()
+    s = other_host_server()
     yield s
     s.stop()
 
