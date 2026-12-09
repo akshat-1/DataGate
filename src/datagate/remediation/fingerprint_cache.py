@@ -53,10 +53,12 @@ def resolve_cache_dir(configured: str | None) -> Path | None:
     return Path(value).expanduser() if value else None
 
 
-def config_fingerprint(raw_config: dict[str, Any], split_filter: list[str] | None) -> str:
-    """Hash of everything that can change data findings (not report formats, code paths or worker counts)."""
+def config_fingerprint(raw_config: dict[str, Any], split_filter: list[str] | None, extra: str = "") -> str:
+    """Hash of everything that can change data findings (not report formats, code paths or worker counts).
+
+    `extra` carries content digests of files the config only names by path (fix manifests)."""
     relevant = {k: v for k, v in raw_config.items() if k not in ("report", "code", "workers", "cache")}
-    blob = json.dumps({"cfg": relevant, "splits": sorted(split_filter or []), "tool": __version__},
+    blob = json.dumps({"cfg": relevant, "splits": sorted(split_filter or []), "tool": __version__, "extra": extra},
                       sort_keys=True, default=str)
     return hashlib.sha256(blob.encode()).hexdigest()[:24]
 

@@ -26,6 +26,8 @@ class DatasetConfig(_Strict):
     window_end_column: str | None = None
     group_pattern: str | None = None  # regex with one group, applied to file names (image/text files)
     manifest: str | None = None
+    split_manifest: str | None = None  # `datagate fix` splits_manifest.csv, applied virtually (files are untouched)
+    exclude_ids: str | None = None  # `datagate fix` exclude_ids.json, applied virtually
 
 
 class RemoteConfig(_Strict):

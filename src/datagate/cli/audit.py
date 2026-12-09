@@ -58,6 +58,8 @@ def audit(
     anon: bool = typer.Option(False, "--anon", help="Cloud buckets (s3/gs/az): read public data without credentials."),
     cache_dir: Optional[str] = typer.Option(None, "--cache-dir", help="Fingerprint cache: reuse results for unchanged sources and flag upstream drift (also DATAGATE_CACHE_DIR)."),  # noqa: UP045
     no_cache: bool = typer.Option(False, "--no-cache", help="Ignore the fingerprint cache for this run."),
+    manifest: Optional[str] = typer.Option(None, "--manifest", help="Apply a `datagate fix` splits_manifest.csv virtually (files untouched)."),  # noqa: UP045
+    exclude: Optional[str] = typer.Option(None, "--exclude", help="Skip the sample ids in a `datagate fix` exclude_ids.json."),  # noqa: UP045
     label_column: Optional[str] = typer.Option(None, "--label-column"),  # noqa: UP045
     text_column: Optional[str] = typer.Option(None, "--text-column"),  # noqa: UP045
     image_column: Optional[str] = typer.Option(None, "--image-column"),  # noqa: UP045
@@ -96,7 +98,7 @@ def audit(
         "preset": preset, "fail_on": fail_on, "seed": seed, "workers": workers,
         "dataset": {"label_column": label_column, "text_column": text_column, "image_column": image_column,
                     "split_column": split_column, "id_column": id_column, "group_column": group_column,
-                    "timestamp_column": time_column},
+                    "timestamp_column": time_column, "split_manifest": manifest, "exclude_ids": exclude},
         "remote": {"mode": mode, "max_samples": max_samples, "max_download_mb": max_download_mb,
                    "files": _csv_list(remote_files) or None, "anon": True if anon else None},
         "code": {"target_columns": _csv_list(target_column) or None},

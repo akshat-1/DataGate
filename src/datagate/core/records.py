@@ -108,6 +108,27 @@ class SampleChunk:
             features={k: v[:n] for k, v in self.features.items()},
         )
 
+    def select(self, idx: list[int], split: str | None = None) -> SampleChunk:
+        """Rows `idx` (in that order) as a new chunk, optionally relabelled to another split."""
+
+        def pick(values: list[Any] | None) -> list[Any] | None:
+            return None if values is None else [values[i] for i in idx]
+
+        return SampleChunk(
+            split=split or self.split,
+            modality=self.modality,
+            sample_ids=[self.sample_ids[i] for i in idx],
+            source_file=self.source_file,
+            roles=self.roles,
+            labels=pick(self.labels),
+            table=None if self.table is None else self.table.take(pa.array(idx, type=pa.int64())),
+            texts=pick(self.texts),
+            images=pick(self.images),
+            group_ids=pick(self.group_ids),
+            timestamps=pick(self.timestamps),
+            features={k: [v[i] for i in idx] for k, v in self.features.items()},
+        )
+
     def records(self) -> Iterator[Record]:
         rows = self.table.to_pylist() if self.table is not None else None
         for i, sid in enumerate(self.sample_ids):

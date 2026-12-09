@@ -42,6 +42,7 @@ class _NearBase(Detector):
         self.hot_limit = hot_limit
         self.thumbnails = thumbnails
         self.stats: dict[str, int] = {}
+        self.pairs: tuple[np.ndarray, np.ndarray] | None = None
 
     def _eligible(self) -> np.ndarray:
         raise NotImplementedError
@@ -85,6 +86,8 @@ class _NearBase(Detector):
                 pairs_a.append(A[ai])
                 pairs_b.append(B[bi])
         self.stats = {"candidates_examined": candidates, "hot_bucket_skipped": hot}
+        if pairs_a:  # every confirmed cross-split pair (store indices), for `datagate fix`
+            self.pairs = (np.concatenate(pairs_a), np.concatenate(pairs_b))
         out: list[Finding] = []
         if hot:
             out.append(make_finding(

@@ -62,6 +62,7 @@ from datagate.remediation.fingerprint_cache import (
     drift_finding,
     resolve_cache_dir,
 )
+from datagate.remediation.overrides import SplitOverrides
 
 log = logging.getLogger("datagate.engine")
 
@@ -177,17 +178,26 @@ class _SplitTracker:
                 for s in order_splits(list(self.counts))]
 
 
+@dataclass
+class ScanHooks:
+    """Extra observers for one scan (used by `datagate fix`); `detectors` holds every detector after finalize."""
+
+    extra: list[Detector] = field(default_factory=list)
+    detectors: list[Detector] = field(default_factory=list)
+    complete: bool = True
+
+
 def run_audit(target: str, cfg: ResolvedConfig, *, split_filter: list[str] | None = None,
               inspect_only: bool = False, code_paths: list[str] | None = None,
-              probe: ProbeSpec | None = None) -> AuditReport:
-    report = _run_data_audit(target, cfg, split_filter=split_filter, inspect_only=inspect_only)
+              probe: ProbeSpec | None = None, hooks: ScanHooks | None = None) -> AuditReport:
+    report = _run_data_audit(target, cfg, split_filter=split_filter, inspect_only=inspect_only, hooks=hooks)
     if code_paths or cfg.raw.code.paths or probe is not None:
         report = attach_code_findings(report, cfg, code_paths, probe)
     return report
 
 
 def _run_data_audit(target: str, cfg: ResolvedConfig, *, split_filter: list[str] | None,
-                    inspect_only: bool) -> AuditReport:
+                    inspect_only: bool, hooks: ScanHooks | None = None) -> AuditReport:
     started = time.perf_counter()
     spec = resolve(target)
     budget = make_budget(spec, cfg)
@@ -196,7 +206,8 @@ def _run_data_audit(target: str, cfg: ResolvedConfig, *, split_filter: list[str]
     inspect_only = inspect_only or cfg.remote_mode == "inspect-only"
     client = HttpClient(budget, timeout=cfg.raw.remote.timeout_s, retry=RetryPolicy(seed=cfg.raw.seed)) \
         if remote else None
-    cache = _open_cache(cfg) if not inspect_only else None
+    overrides = SplitOverrides.load(cfg.raw.dataset.split_manifest, cfg.raw.dataset.exclude_ids)
+    cache = _open_cache(cfg) if not inspect_only and hooks is None else None
     try:
         with Staging(budget) as staging:
             adapter = open_source(spec, cfg, budget, events, staging, client, split_filter)
@@ -205,11 +216,12 @@ def _run_data_audit(target: str, cfg: ResolvedConfig, *, split_filter: list[str]
                     return _inspect_report(spec, cfg, adapter, budget, client, started)
                 session = None
                 if cache is not None:
-                    session = _CacheSession(cache, spec, cfg, adapter, split_filter)
+                    session = _CacheSession(cache, spec, cfg, adapter, split_filter,
+                                            overrides.digest if overrides else "")
                     hit = session.reuse(budget, started)
                     if hit is not None:
                         return hit
-                return _scan(spec, cfg, adapter, budget, events, started, session)
+                return _scan(spec, cfg, adapter, budget, events, started, session, hooks, overrides)
             finally:
                 close = getattr(adapter, "close", None)
                 if close is not None:
@@ -238,11 +250,11 @@ class _CacheSession:
     """Fingerprint-cache bookkeeping for one audit: reuse, drift findings, save."""
 
     def __init__(self, cache: FingerprintCache, spec: SourceSpec, cfg: ResolvedConfig, adapter: Any,
-                 split_filter: list[str] | None) -> None:
+                 split_filter: list[str] | None, extra_key: str = "") -> None:
         self.cache = cache
         self.spec = spec
         self.source = spec.display + (f" [splits: {','.join(sorted(split_filter))}]" if split_filter else "")
-        self.config = config_fingerprint(cfg.raw.model_dump(mode="json"), split_filter)
+        self.config = config_fingerprint(cfg.raw.model_dump(mode="json"), split_filter, extra_key)
         self.validators = collect_validators(adapter)
 
     def reuse(self, budget: Budget, started: float) -> AuditReport | None:
@@ -283,8 +295,9 @@ def _store_samples(store: FingerprintStore | None) -> Iterator[tuple[str, int | 
 
 
 def _scan(spec: SourceSpec, cfg: ResolvedConfig, adapter: Any, budget: Budget, events: EventSink,
-          started: float, cache: _CacheSession | None = None) -> AuditReport:
-    detectors = build_detectors(cfg, local=spec.provider == "local")
+          started: float, cache: _CacheSession | None = None, hooks: ScanHooks | None = None,
+          overrides: SplitOverrides | None = None) -> AuditReport:
+    detectors = build_detectors(cfg, local=spec.provider == "local") + (list(hooks.extra) if hooks else [])
     extractor = FeatureExtractor(events, workers=cfg.raw.workers, max_bytes=budget.max_member_bytes,
                                  max_pixels=int(cfg.threshold("max_image_pixels")),
                                  fingerprints=cfg.enabled("exact_dups") or cfg.enabled("near_dups"),
@@ -293,8 +306,11 @@ def _scan(spec: SourceSpec, cfg: ResolvedConfig, adapter: Any, budget: Budget, e
                                  keep_pixels=next((d.wants for d in detectors if hasattr(d, "wants")), None))
     tracker = _SplitTracker()
     t_read = time.perf_counter()
+    chunks = adapter.iter_chunks()
+    if overrides is not None:
+        chunks = overrides.apply(chunks)
     try:
-        for chunk in adapter.iter_chunks():
+        for chunk in chunks:
             extractor.enrich(chunk)
             tracker.observe(chunk)
             for det in detectors:
@@ -314,6 +330,11 @@ def _scan(spec: SourceSpec, cfg: ResolvedConfig, adapter: Any, budget: Budget, e
     findings: list[Finding] = []
     for det in detectors:
         findings.extend(det.finalize(ctx))
+    if hooks is not None:
+        hooks.detectors = detectors
+        hooks.complete = not bounded
+    if overrides is not None:
+        adapter.inferences.append(overrides.note())
     findings.extend(_coverage_findings(adapter, remote_meta, budget))
     store = next((d for d in detectors if isinstance(d, FingerprintStore)), None)
     if cache is not None:
