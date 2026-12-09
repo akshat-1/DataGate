@@ -1,6 +1,7 @@
 """Phase 5.1: stratified sampling inside remote archives with Range reads (ZIP central directory, plain TAR index)."""
 
 import io
+import sys
 import tarfile
 import zipfile
 
@@ -181,3 +182,41 @@ def test_planned_parquet_scan_is_never_reported_complete(tmp_path, cfg_factory):
     report = run_audit(str(tmp_path), cfg_factory(remote={"max_samples": 2000}))
     assert {s.name: s.samples for s in report.dataset.splits} == {"train": 1000, "test": 200}
     assert report.coverage_badge == CoverageBadge.LOCAL_BOUNDED
+
+
+def test_tar_members_read_concurrently_over_range(server):
+    """Feature extraction decodes payloads on a thread pool; members of one remote tar must not interleave."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from datagate.connectors.filetree import TarIndexTree, TreeInfo
+    from datagate.connectors.remote.budget import Budget
+    from datagate.connectors.remote.http_client import HttpClient
+    from datagate.connectors.remote.remote_file import RemoteFile
+
+    rng = np.random.RandomState(3)
+    members = {f"m{i:03d}.bin": rng.bytes(int(rng.randint(1_000, 40_000))) for i in range(60)}
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tf:
+        for name, body in members.items():
+            ti = tarfile.TarInfo(name)
+            ti.size = len(body)
+            tf.addfile(ti, io.BytesIO(body))
+    data = buf.getvalue()
+    url = server.add("/members.tar", data)
+    budget = Budget()
+    with HttpClient(budget) as client:
+        rf = RemoteFile(client, url, len(data), min_fetch=4096, cache_bytes=64 * 1024)  # tiny cache: evictions
+        tree = TarIndexTree(rf, budget, TreeInfo("http", url, True))
+
+        def read(name):
+            with tree.open(name) as fh:
+                return name, fh.read()
+
+        old = sys.getswitchinterval()
+        sys.setswitchinterval(1e-6)  # switch threads constantly so a seek/read race would show up
+        try:
+            with ThreadPoolExecutor(8) as pool:
+                results = list(pool.map(read, list(members) * 4))
+        finally:
+            sys.setswitchinterval(old)
+    assert all(body == members[name] for name, body in results)

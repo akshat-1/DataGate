@@ -7,6 +7,7 @@ by transferring only the byte ranges they actually touch.
 from __future__ import annotations
 
 import io
+import threading
 from collections import OrderedDict
 
 from datagate.connectors.remote.http_client import HttpClient
@@ -24,6 +25,7 @@ class RemoteFile(io.RawIOBase):
         self._pos = 0
         self._segments: OrderedDict[int, bytes] = OrderedDict()
         self._cached = 0
+        self._lock = threading.RLock()  # the segment cache is shared by reader threads
 
     # io protocol ----------------------------------------------------------------------------
     def readable(self) -> bool:
@@ -50,6 +52,10 @@ class RemoteFile(io.RawIOBase):
         return pos
 
     def readinto(self, b: bytearray | memoryview) -> int:  # type: ignore[override]
+        with self._lock:
+            return self._readinto(b)
+
+    def _readinto(self, b: bytearray | memoryview) -> int:
         n = min(len(b), max(0, self.size - self._pos))
         if n == 0:
             return 0
@@ -96,6 +102,10 @@ class RemoteFile(io.RawIOBase):
 
         Returns the number of requests made. Segments land in the cache, so later reads cost nothing.
         """
+        with self._lock:
+            return self._prefetch(spans, max_gap, max_request)
+
+    def _prefetch(self, spans: list[tuple[int, int]], max_gap: int, max_request: int) -> int:
         spans = sorted((max(0, s), min(self.size, e)) for s, e in spans if e > s)
         merged: list[list[int]] = []
         for s, e in spans:

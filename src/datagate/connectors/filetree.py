@@ -10,6 +10,7 @@ import os
 import shutil
 import stat
 import tarfile
+import threading
 import zipfile
 from abc import ABC, abstractmethod
 from collections.abc import Callable
@@ -223,6 +224,9 @@ class TarIndexTree(FileTree):
             if saved is not None:
                 fileobj.min_fetch = saved  # type: ignore[attr-defined]
         self._tf.members = []  # type: ignore[attr-defined]  # the index lives in self._members
+        # tarfile member readers seek+read the shared file object without locking (unlike zipfile), and
+        # payloads are decoded on a thread pool: read each member whole under one lock per archive.
+        self._lock = threading.Lock()
 
     def close(self) -> None:
         self._tf.close()
@@ -240,10 +244,13 @@ class TarIndexTree(FileTree):
     def open(self, path: str) -> IO[bytes]:
         m = self._members[path]
         self.budget.check_member(path, m.size)
-        raw = self._tf.extractfile(m)
-        if raw is None:
-            raise OSError(f"cannot read tar member {path}")
-        return io.BufferedReader(MeteredReader(raw, path, self.budget.max_member_bytes))
+        with self._lock:
+            raw = self._tf.extractfile(m)
+            if raw is None:
+                raise OSError(f"cannot read tar member {path}")
+            with raw:
+                data = raw.read(self.budget.max_member_bytes + 1 if self.budget.max_member_bytes else -1)
+        return io.BufferedReader(MeteredReader(io.BytesIO(data), path, self.budget.max_member_bytes))
 
     def open_seekable(self, path: str) -> IO[bytes] | str:
         with self.open(path) as fh:

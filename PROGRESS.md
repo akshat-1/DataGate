@@ -262,7 +262,7 @@ Peak RSS ≈ 430 MB, running all three in one process.
 | Exit gate: scripted new-user journey | ✅ | – | `test_new_user_journey.py` |
 
 ### Test results (2026-12-09)
-- `pytest`: **314 passed** in about 110 s (1 perf and 1 live test deselected). Offline, CUDA hidden.
+- `pytest`: **315 passed** in about 100 s (1 perf and 1 live test deselected). Offline, CUDA hidden.
 - `ruff`: clean. `mypy src`: no issues in 123 files.
 
 ### Exit gate
@@ -297,3 +297,20 @@ Peak RSS ≈ 430 MB, running all three in one process.
 - [ ] The distributions tab draws one bar chart per split.
 - [ ] **Export** shows a toast, and `triage/exclude_ids.json` works with `audit --exclude`.
 
+
+## Cross-platform CI (GitHub Actions, `.github/workflows/ci.yml`)
+
+| Job | Matrix | What runs |
+|---|---|---|
+| `lint` | ubuntu, py3.12 | `ruff check src tests`, `mypy src` (CI uses numpy 2 type stubs) |
+| `test` | ubuntu / macOS / Windows × py3.10–3.13 (12 jobs) | full offline `pytest`, `datagate demo --check`, `datagate doctor` |
+| `torch` | ubuntu / macOS / Windows, py3.12 + CPU torch | full suite including probe/profiler/mini-torch tests, then `datagate benchmark -j 4` (scorecards uploaded as artifacts) |
+
+The first CI rounds found these portability problems, and all are fixed:
+- dev extras lacked `scikit-learn`, `fsspec` and `psutil`; they were available locally from the shared venv;
+- numpy 2 stubs reject `ndarray.min()` without arguments; it is now `np.min`;
+- Windows has no `resource` module: the benchmark falls back to psutil's peak working set. POSIX SIGINT delivery is skipped on Windows. The demo time limit is 10 s on Linux and 45 s on hosted macOS/Windows runners;
+- macOS configures only 127.0.0.1, so the "other host" mock server (auth not forwarded on cross-host redirects) is addressed as `localhost` there (`datagate.testing.mock_http.other_host_server`);
+- rich treats `FORCE_COLOR=0` as *forcing* colour, so `cache info` now prints its summary without highlighting or wrapping;
+- full benchmark tests get a 900 s timeout on slow hosted runners. The demo time limit is enforced only on Linux, because a hosted Windows runner once took 56 s.
+- **A real thread-safety bug (found on Windows/py3.13): "OrderedDict mutated during iteration".** Feature extraction decodes payloads on a thread pool, and `tarfile` member readers seek and read the shared `RemoteFile` without locking (`zipfile` does lock). The visible failure was the cache crash; the worse risk was one thread reading another member's bytes. Tar members are now read whole under a per-archive lock, and `RemoteFile`'s segment cache is lock-guarded. A regression test forces constant thread switches: it fails 3/3 runs without the fix and passes with it.
