@@ -29,7 +29,7 @@ def oof_probabilities(X: np.ndarray, y: np.ndarray, n_classes: int, seed: int, k
     from sklearn.preprocessing import StandardScaler
 
     counts = np.bincount(y, minlength=n_classes)
-    folds = StratifiedKFold(n_splits=int(min(5, counts[counts > 0].min())), shuffle=True, random_state=seed)
+    folds = StratifiedKFold(n_splits=int(min(5, int(np.min(counts[counts > 0])))), shuffle=True, random_state=seed)
     Xn = l2_normalize(X)
     XL = X if X_linear is None else X_linear
     p_knn = np.zeros((len(y), n_classes))

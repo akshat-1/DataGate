@@ -8,9 +8,12 @@ import tempfile
 import time
 from pathlib import Path
 
+import pytest
+
 from tests.support.fixtures import image_zip
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX SIGINT delivery to a child process")
 def test_sigint_cleans_up_staging(server):
     data = image_zip(classes=4, per_class=40)
     url = server.add("/slow/imgs.zip", data, range_ok=False, chunk_size=4096, stall_after=8192)

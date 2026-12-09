@@ -23,8 +23,13 @@ def peak_rss_mb() -> tuple[float | None, float | None]:
     """(this process, its waited-for children) peak resident set size in MiB; None where unsupported."""
     try:
         import resource
-    except ImportError:  # Windows
-        return None, None
+    except ImportError:  # Windows: psutil's peak working set, when installed
+        try:
+            import psutil
+
+            return round(psutil.Process().memory_info().peak_wset / (1024 * 1024), 1), None
+        except Exception:
+            return None, None
     scale = 1 / (1024 * 1024) if sys.platform == "darwin" else 1 / 1024  # bytes on macOS, KiB on Linux
     own = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * scale
     children = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss * scale

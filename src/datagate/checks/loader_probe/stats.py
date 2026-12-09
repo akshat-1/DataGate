@@ -54,8 +54,8 @@ class ArrayStats:
         self.inf += int(np.isinf(x).sum())
         xf = x[finite]
         if xf.size:
-            self.min = min(self.min, float(xf.min()))
-            self.max = max(self.max, float(xf.max()))
+            self.min = min(self.min, float(np.min(xf)))
+            self.max = max(self.max, float(np.max(xf)))
             self.count += int(xf.size)
             self.sum += float(xf.sum())
             self.sumsq += float(np.square(xf).sum())
