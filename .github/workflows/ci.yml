@@ -3,7 +3,9 @@ name: ci
 on:
   push:
     branches: [main, "mvp-*"]
+    paths-ignore: ["**.md", "benchmarks/public_audits/**"]
   pull_request:
+    paths-ignore: ["**.md", "benchmarks/public_audits/**"]
   workflow_dispatch:
 
 concurrency:
