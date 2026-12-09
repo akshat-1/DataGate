@@ -71,10 +71,15 @@ def canonical_split(name: str) -> str:
 
 
 def split_from_path(path: str) -> str | None:
+    """Split named by a path. Directories win over file names (`val/cat/copy_of_train.png` is val):
+    an exact split directory first, then split tokens in directory names, then tokens in the file name."""
     parts = PurePosixPath(path).parts
-    for seg in reversed(parts):
-        stem = seg.lower()
-        for token in _TOKEN_SPLIT.split(stem):
+    dirs, name = parts[:-1], parts[-1] if parts else ""
+    for seg in reversed(dirs):
+        if seg.lower() in SPLIT_TOKENS:
+            return SPLIT_TOKENS[seg.lower()]
+    for seg in (*reversed(dirs), name):
+        for token in _TOKEN_SPLIT.split(seg.lower()):
             if token in SPLIT_TOKENS:
                 return SPLIT_TOKENS[token]
     return None

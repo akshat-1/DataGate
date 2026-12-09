@@ -252,3 +252,48 @@ Peak RSS ≈ 430 MB, running all three in one process.
 - Kaggle and Drive expose only weak validators (size or name), so their cache entries are never reused as unchanged, and drift is judged on content hashes.
 - When one split is small, the per-split sample quotas are not redistributed to the others.
 - Private Google Drive (service account / ADC) is not implemented; Drive files must be shared by link.
+
+## Phase 6: Profiler & triage viewer (OPT-08/09)
+
+| Task | Status | Main modules | Tests |
+|---|---|---|---|
+| P6.1 `probe --profile`:<br>• each torch DataLoader rebuilt around `ProfiledDataset`/`ProfiledIterable`, timed `transform`, timed `collate_fn`<br>• per-process JSON-lines records (works with fork and spawn)<br>• main-loop stall per batch, `--step-ms` simulated consumer<br>• worker RSS via psutil or `/proc`, least-squares growth<br>• 7 `LOADER_*` rules plus an INFO summary with hints; `--sweep-workers` knee | ✅ | `profiler/{instrument,analyze,hints,memory,runner}.py` | `test_profiler.py`, `test_profile.py` |
+| P6.2 `datagate view`:<br>• stdlib `ThreadingHTTPServer` on 127.0.0.1, Host-header guard, per-session token (header for API/POST, query for page and images), strict CSP<br>• media served only from inside `--dataset` (resolved real path)<br>• vanilla-JS SPA: pair view with overlay slider, text diff highlight, keyboard triage, label-suspect queue, SVG charts, localStorage decisions<br>• `POST /api/export` writes only `exclude_ids.json` and `relabel_suggestions.csv` | ✅ | `viewer/{server,api,server_paths}.py`, `viewer/static/*`, `cli/view_cmd.py` | `test_viewer.py` |
+| Exit gate: scripted new-user journey | ✅ | – | `test_new_user_journey.py` |
+
+### Test results (2026-12-09)
+- `pytest`: **314 passed** in about 110 s (1 perf and 1 live test deselected). Offline, CUDA hidden.
+- `ruff`: clean. `mypy src`: no issues in 123 files.
+
+### Exit gate
+- ✅ `test_new_user_journey.py`, scripted and timed. It runs `doctor`, then an `audit` of an HF-emulator dataset (train/test Parquet with 20 leaked rows and shared `user_id`s) plus the mini torch repo. It then uses `view` through its API to inspect every duplicate pair and export them, re-audits with the exported exclusions (fewer duplicates), runs `fix` (re-split plus code patches), re-audits virtually (zero leakage findings), and finally `ci-diff` against the original passes. **About 4 s total** (limit 5 min, target under 1 min); `doctor` accounts for 3.5 s of that, because it imports torch.
+- ✅ Viewer security tests:
+  - path traversal (`..`, absolute paths, Windows drive, a symlink escaping the root, ids not in the report) gives 404, and the secret is never served;
+  - a bad or foreign-port Host header gives 403;
+  - a missing or bad token gives 403;
+  - POST with only a query token gives 403, and a non-JSON body gives 415;
+  - the export contents are checked, and so is the dataset tree hash before and after;
+  - a socket spy confirms only loopback connections, and the static assets contain no external URLs and no `innerHTML`/`eval`.
+- ✅ The profiler finds every planted problem (I/O-bound, transform-bound, slow collate, spikes, memory growth, slow startup), and the clean loader gets only the summary.
+
+### Benchmarks (this machine, CPU)
+- Profiling 7 loaders × 30 batches takes about 6.6 s, including the subprocess and torch import. A `--sweep-workers 0,2,4` run on an I/O-bound loader (4 ms sleep per sample) measured 243, 499 and 1029 samples/s, and recommended `num_workers=4`.
+
+### Design notes / edge cases
+- **The viewer tests found a real layout bug.** `val/cat/copy_of_train.png` was assigned to *train*, because the file name's token beat the directory. Split inference now ranks an exact split directory first, then split tokens in directory names, then tokens in the file name. Regression cases were added to `test_layout.py`.
+- The profiler measures I/O versus CPU with `process_time`. Native decoders that run in extra threads count as CPU, so `LOADER_IO_BOUND` is conservative.
+- The worker-memory rule needs a steady trend (r² ≥ 0.7) and at least 64 MB of growth. The epoch extrapolation uses the dataset length divided by the worker count, and is HIGH at 2 GB or more per worker.
+- A loader that cannot be rebuilt (for example a custom DataLoader subclass) falls back to batch-level timing of the original.
+
+### Known limitations
+- `audit --save-evidence` (an on-disk evidence sidecar for remote samples) is not implemented. For remote datasets the viewer shows the embedded thumbnails and text snippets from the report.
+- The viewer UI was exercised through its API in tests; the browser walkthrough is the manual checklist below.
+
+### Manual browser checklist (`datagate view report.json --dataset DIR --open`)
+- [ ] The findings list filters by severity, category and text; `j`/`k` move the selection.
+- [ ] An image duplicate shows both images and the overlay slider; `a`/`r` mark the sample and move to the next evidence item.
+- [ ] Two `.txt` samples show highlighted differing words.
+- [ ] The label-suspects tab: `a` relabel, `x` exclude, `r` keep; decisions survive a page reload.
+- [ ] The distributions tab draws one bar chart per split.
+- [ ] **Export** shows a toast, and `triage/exclude_ids.json` works with `audit --exclude`.
+

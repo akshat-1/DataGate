@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="dg-token" content="__TOKEN__">
+<title>DataGate triage</title>
+<link rel="stylesheet" href="/static/app.css?token=__TOKEN__">
+</head>
+<body>
+<header>
+  <div class="brand">DataGate triage</div>
+  <div id="target" class="target"></div>
+  <div id="badge" class="badge"></div>
+  <div id="counts" class="counts"></div>
+  <nav>
+    <button data-tab="findings" class="tab active">Findings</button>
+    <button data-tab="suspects" class="tab">Label suspects <span id="nsus"></span></button>
+    <button data-tab="charts" class="tab">Distributions</button>
+    <button id="export" class="primary" title="Write exclude_ids.json and relabel_suggestions.csv">Export decisions</button>
+  </nav>
+</header>
+<main>
+  <section id="tab-findings" class="tabpane">
+    <aside>
+      <div class="filters">
+        <input id="q" type="search" placeholder="Filter findings…" aria-label="Filter findings">
+        <div id="sev-filters" class="sevs"></div>
+        <select id="cat" aria-label="Category"><option value="">all categories</option></select>
+      </div>
+      <ol id="list" class="list"></ol>
+    </aside>
+    <article id="detail" class="detail"><p class="muted">Select a finding. Keys: <kbd>j</kbd>/<kbd>k</kbd> findings,
+      <kbd>n</kbd>/<kbd>p</kbd> evidence, <kbd>a</kbd> exclude sample, <kbd>r</kbd> keep sample.</p></article>
+  </section>
+  <section id="tab-suspects" class="tabpane hidden">
+    <p class="muted">Keys: <kbd>j</kbd>/<kbd>k</kbd> move, <kbd>a</kbd> accept suggested label, <kbd>x</kbd> exclude,
+      <kbd>r</kbd> keep label.</p>
+    <table class="grid"><thead><tr><th>#</th><th>sample</th><th>split</th><th>given</th><th>suggested</th>
+      <th>p(given)</th><th>decision</th></tr></thead><tbody id="sus"></tbody></table>
+  </section>
+  <section id="tab-charts" class="tabpane hidden"><div id="charts"></div></section>
+</main>
+<div id="toast" class="toast hidden" role="status"></div>
+<script src="/static/app.js?token=__TOKEN__"></script>
+</body>
+</html>

@@ -1,23 +1,75 @@
 name: ci
+
 on:
   push:
+    branches: [main, "mvp-*"]
   pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CUDA_VISIBLE_DEVICES: ""
+  PYTHONUTF8: "1"
+  FORCE_COLOR: "0"
 
 jobs:
-  test:
+  lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv venv --python 3.12
+      - run: uv pip install -e ".[dev]"
+      - run: uv run --no-sync ruff check src tests
+      - run: uv run --no-sync mypy src
+
+  test:
+    name: test (${{ matrix.os }}, py${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
         python: ["3.10", "3.11", "3.12", "3.13"]
-    env:
-      CUDA_VISIBLE_DEVICES: ""
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
       - run: uv venv --python ${{ matrix.python }}
       - run: uv pip install -e ".[dev]"
-      - run: uv run --no-sync ruff check src tests
-      - run: uv run --no-sync mypy src
-      - run: uv run --no-sync pytest -q
+      - run: uv run --no-sync pytest -q -p no:cacheprovider
       - run: uv run --no-sync datagate demo --check --quiet --out-dir demo-out
+      - run: uv run --no-sync datagate doctor
+
+  # torch-dependent paths: probe, profiler, mini torch repo, probe benchmark scenarios
+  torch:
+    name: torch (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv venv --python 3.12
+      - name: install CPU torch
+        if: runner.os != 'macOS'
+        run: uv pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - name: install torch (macOS wheels are CPU/MPS)
+        if: runner.os == 'macOS'
+        run: uv pip install torch
+      - run: uv pip install -e ".[dev,profile]"
+      - run: uv run --no-sync pytest -q -p no:cacheprovider
+      - run: uv run --no-sync datagate benchmark --out bench -j 4 -q
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: scorecard-${{ matrix.os }}
+          path: bench/scorecard.*
+          if-no-files-found: ignore

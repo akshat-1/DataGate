@@ -57,6 +57,7 @@ from datagate.cli import code_cmds as _code_cmds  # noqa: E402,F401
 from datagate.cli import demo as _demo  # noqa: E402,F401
 from datagate.cli import doctor as _doctor  # noqa: E402,F401
 from datagate.cli import fix_cmd as _fix_cmd  # noqa: E402,F401
+from datagate.cli import view_cmd as _view_cmd  # noqa: E402,F401
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -174,6 +174,46 @@ copies; `--keep train|eval` chooses which copy stays), `splits_manifest.csv` (a 
 duplicate clusters and groups together, or cuts by time with an optional `--embargo`), and a unified diff with
 conservative patches for the static code findings.
 
+### Profiling DataLoaders
+
+```bash
+# time every loader: per-sample fetch vs transform, collate, main-loop stalls, worker memory
+datagate probe mypkg.data:get_loaders --profile --step-ms 40 --sweep-workers 0,2,4,8
+```
+
+`--profile` rebuilds each torch `DataLoader` around a timing wrapper with the same sampler, collate and worker
+settings, then reads `--profile-batches` batches (default 30). `--step-ms` simulates your training step, so
+the report can say what share of the step would be spent waiting for data. `--sweep-workers` measures each
+worker count and recommends the smallest one within 10% of the best throughput. Other iterables are timed per
+batch only.
+
+| rule | catches |
+|---|---|
+| `LOADER_WORKER_STARVATION` | the training step would wait on data (stall share with `--step-ms`, or ≥ 20 ms per batch) |
+| `LOADER_IO_BOUND` / `LOADER_TRANSFORM_BOUND` | why: most of `__getitem__` is waiting rather than CPU, or spent in `dataset.transform` |
+| `LOADER_COLLATE_OVERHEAD` | `collate_fn` takes ≥ 30% of data time |
+| `LOADER_BATCH_SPIKES` | batches far slower than the median (slow files, cache misses) |
+| `LOADER_WORKER_MEMORY_GROWTH` | worker RSS growing steadily (caches, copy-on-access of Python objects) |
+| `LOADER_SLOW_STARTUP` | first batch much slower than the rest, while workers are not persistent |
+| `LOADER_PROFILE_SUMMARY` (INFO) | throughput, the breakdown, the sweep and suggested `num_workers` / `prefetch_factor` / `persistent_workers` |
+
+### Triage viewer
+
+```bash
+datagate audit ./data --out report.json
+datagate view report.json --dataset ./data --out-dir triage/ --open
+```
+
+This serves a local page for going through findings. It shows duplicate pairs side by side, with an overlay
+slider for images and word highlights for text files. It also lists label suspects with their suggested class,
+and draws label distribution charts. Keys: `j`/`k` move between findings, `n`/`p` step through evidence, `a`
+excludes the sample and `r` keeps it. Decisions are stored in the browser; **Export** writes
+`triage/exclude_ids.json` (readable by `audit --exclude`) and `relabel_suggestions.csv`.
+
+The viewer binds only to 127.0.0.1. It rejects requests whose Host header is not a loopback name, and it
+needs the per-session token printed at start-up. It serves media only from inside `--dataset`, after resolving
+symlinks, and it never writes to the dataset. It loads nothing from the network.
+
 ### Benchmark
 
 ```bash

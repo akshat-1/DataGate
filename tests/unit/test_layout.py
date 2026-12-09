@@ -12,6 +12,7 @@ from datagate.core.records import Modality
     ("train.csv", "train"), ("data/train-00000-of-00002.parquet", "train"), ("valid/x.jsonl", "val"),
     ("images/validation/cat/1.png", "val"), ("sub_test.csv", "test"), ("attest.csv", None),
     ("contrain/a.csv", None), ("dev.tsv", "val"), ("holdout.parquet", "test"),
+    ("val/cat/copy_of_train.png", "val"), ("train_images/test_a.png", "train"), ("data/x/val-1.parquet", "val"),
 ])
 def test_split_tokens(path, split):
     assert split_from_path(path) == split
