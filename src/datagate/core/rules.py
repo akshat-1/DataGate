@@ -215,6 +215,36 @@ _r("PROBE_EVAL_NONDETERMINISTIC", PROBE, HIGH, "Evaluation batches change betwee
    "Two passes over the evaluation loader produced different batches (shuffling or random transforms).",
    "Use shuffle=False and deterministic transforms for evaluation.")
 
+# ---- loader runtime (profiler, `probe --profile`) ----------------------------------------------
+_r("LOADER_WORKER_STARVATION", PROBE, WARN, "Training would wait on the DataLoader",
+   "Producing batches takes longer than the (simulated) training step, or is slow with num_workers=0, so the "
+   "accelerator would sit idle waiting for data.",
+   "Raise num_workers (see the suggested range), make samples cheaper to load, or cache preprocessed data.")
+_r("LOADER_IO_BOUND", PROBE, WARN, "DataLoader is I/O-bound",
+   "Most of __getitem__ time is spent waiting (disk, network, decompression in other threads), not on CPU.",
+   "Copy data to local fast storage, pack small files into shards (WebDataset/Parquet), or use more workers "
+   "than CPU cores.")
+_r("LOADER_TRANSFORM_BOUND", PROBE, WARN, "DataLoader is transform-bound",
+   "Most of the per-sample time is spent in dataset.transform (decoding/augmentation).",
+   "Pre-resize images offline, use cheaper/fused transforms (v2 on tensors), or move augmentation to the GPU.")
+_r("LOADER_COLLATE_OVERHEAD", PROBE, WARN, "collate_fn is expensive",
+   "Collating a batch takes a large share of data-loading time.",
+   "Return arrays/tensors from __getitem__ (not Python lists/dicts of scalars), pre-pad, or vectorise collate_fn.")
+_r("LOADER_BATCH_SPIKES", PROBE, WARN, "Batch latency spikes",
+   "Some batches take far longer than the median (slow files, cache misses, GC pauses), stalling training.",
+   "Increase prefetch_factor, find the slow samples (huge files, remote reads), and keep workers persistent.")
+_r("LOADER_WORKER_MEMORY_GROWTH", PROBE, WARN, "DataLoader worker memory grows",
+   "Worker RSS grows steadily while serving samples: a cache in the dataset, or copy-on-access of Python "
+   "objects (refcount writes un-share forked pages).",
+   "Store metadata in numpy/Arrow arrays instead of Python lists of objects, and avoid unbounded caches in "
+   "the dataset.")
+_r("LOADER_SLOW_STARTUP", PROBE, WARN, "Slow DataLoader start-up",
+   "The first batch takes much longer than the following ones; workers are re-created every epoch.",
+   "Use persistent_workers=True, and move expensive setup out of worker_init_fn/__init__ where possible.")
+_r("LOADER_PROFILE_SUMMARY", PROBE, INFO, "DataLoader profile",
+   "Throughput, timing breakdown and suggested settings measured by `probe --profile`.",
+   "Apply the suggested settings and re-profile; use --sweep-workers to measure worker counts directly.")
+
 # ---- remote coverage -------------------------------------------------------------------------
 _r("REMOTE_BOUNDED_SCAN", REM, INFO, "Remote scan was bounded",
    "Only part of the remote dataset was scanned; ratios are estimates from the sampled portion.",

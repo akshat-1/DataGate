@@ -51,6 +51,18 @@ def check_code(
     return _finish(report, out, fmt, list(cfg.raw.report.formats), quiet, verbose)
 
 
+def _parse_sweep(value: str | None) -> list[int]:
+    if not value:
+        return []
+    try:
+        out = sorted({int(v) for v in value.split(",") if v.strip()})
+    except ValueError as exc:
+        raise UsageError(f"--sweep-workers expects comma-separated integers, got {value!r}") from exc
+    if any(v < 0 or v > 64 for v in out):
+        raise UsageError("--sweep-workers values must be between 0 and 64")
+    return out
+
+
 @app.command("probe")
 def probe_cmd(
     target: str = typer.Argument(..., help="module:function returning DataLoaders (dict, tuple or one loader)."),
@@ -60,6 +72,10 @@ def probe_cmd(
     timeout: float = typer.Option(120.0, "--timeout", help="Seconds before the probe is stopped."),
     allow_gpu: bool = typer.Option(False, "--allow-gpu", help="Let the probe see GPUs (default: CPU only)."),
     code: Optional[list[str]] = typer.Option(None, "--code", help="Also lint this code (links findings)."),  # noqa: UP045
+    profile: bool = typer.Option(False, "--profile", help="Also profile loader performance (timing, workers, memory)."),
+    profile_batches: int = typer.Option(30, "--profile-batches", help="Batches timed per loader with --profile."),
+    step_ms: float = typer.Option(0.0, "--step-ms", help="Simulated training-step time per batch (ms) for stall analysis."),
+    sweep_workers: Optional[str] = typer.Option(None, "--sweep-workers", help="Worker counts to measure, e.g. 0,2,4,8."),  # noqa: UP045
     preset: Optional[str] = typer.Option(None, "--preset"),  # noqa: UP045
     config: Optional[str] = typer.Option(None, "--config"),  # noqa: UP045
     fail_on: Optional[str] = typer.Option(None, "--fail-on"),  # noqa: UP045
@@ -79,6 +95,18 @@ def probe_cmd(
     if not cfg.enabled("probe"):
         raise UsageError("the probe check group is disabled by the selected preset/config")
     spec = make_probe_spec(target, pythonpath, kwargs, batches, timeout, allow_gpu, int(cfg.threshold("probe_batches")))
+    sweep = _parse_sweep(sweep_workers)
+    if (sweep or step_ms) and not profile:
+        raise UsageError("--sweep-workers/--step-ms need --profile")
+    if profile_batches < 2:
+        raise UsageError("--profile-batches must be >= 2")
     findings, analysis = run_code_checks(cfg, _csv_list(code) or None, spec)
+    if profile and spec is not None:
+        from datagate.profiler.runner import run_profile
+
+        prof = run_profile(spec.target, batches=profile_batches, pythonpath=spec.pythonpath, kwargs=spec.kwargs,
+                           timeout=max(timeout, 60.0) * (1 + len(sweep)), allow_gpu=allow_gpu, step_ms=step_ms,
+                           sweep=sweep)
+        findings += prof.findings
     report = code_only_report(target, correlate(findings, analysis), cfg, started)
     return _finish(report, out, fmt, list(cfg.raw.report.formats), quiet, verbose)
