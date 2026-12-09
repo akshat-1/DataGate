@@ -27,10 +27,14 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
+from datagate.reporting.evidence_store import load_index
 from datagate.viewer.api import ReportIndex
+from datagate.viewer.server_paths import safe_relpath
 
 LOOPBACK_NAMES = {"127.0.0.1", "localhost", "[::1]", "::1"}
-MEDIA_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".gif", ".webp", ".tif", ".tiff", ".txt"}
+IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".gif", ".webp", ".tif", ".tiff"}
+TEXT_EXTS = {".txt", ".json"}
+MEDIA_EXTS = IMAGE_EXTS | TEXT_EXTS
 MAX_BODY = 4 * 1024 * 1024
 MAX_MEDIA = 32 * 1024 * 1024
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
@@ -39,29 +43,35 @@ STATIC = {"app.js": "text/javascript; charset=utf-8", "app.css": "text/css; char
 
 
 class ViewerState:
-    def __init__(self, report: dict[str, Any], dataset: Path | None, out_dir: Path, token: str | None = None):
+    def __init__(self, report: dict[str, Any], dataset: Path | None, out_dir: Path, token: str | None = None,
+                 evidence: Path | None = None):
         self.index = ReportIndex(report)
         self.dataset = dataset.resolve() if dataset is not None else None
+        self.evidence = evidence.resolve() if evidence is not None else None
+        ev_index = load_index(evidence) if evidence is not None else None
+        self.evidence_files: dict[str, str] = {
+            sid: str(v.get("file", "")) for sid, v in (ev_index or {}).get("samples", {}).items()
+            if isinstance(v, dict)}
         self.out_dir = out_dir
         self.token = token or secrets.token_urlsafe(24)
         self.lock = threading.Lock()
 
     def media_path(self, sid: str) -> Path | None:
-        """The file behind a sample id, only if it lies inside the dataset root."""
-        if self.dataset is None or not sid or "\x00" in sid:
+        """The file behind a known sample id: in the dataset root, else in the --save-evidence folder;
+        only if its resolved real path stays inside that root."""
+        if not sid or "\x00" in sid or sid not in self.index.known_ids():
             return None
         rel = self.index.media_relpath(sid)
-        if rel is None:
+        hit = _inside(self.dataset, rel) if self.dataset is not None and rel is not None else None
+        if hit is None and self.evidence is not None and sid in self.evidence_files:
+            hit = _inside(self.evidence, safe_relpath(self.evidence_files[sid]))
+        return hit
+
+    def media_kind(self, sid: str) -> str | None:
+        p = self.media_path(sid)
+        if p is None:
             return None
-        try:
-            real = (self.dataset / rel).resolve(strict=True)
-        except (OSError, RuntimeError, ValueError):
-            return None
-        if real != self.dataset and self.dataset not in real.parents:
-            return None
-        if not real.is_file() or real.suffix.lower() not in MEDIA_EXTS:
-            return None
-        return real
+        return "text" if p.suffix.lower() in TEXT_EXTS else "image"
 
     def export(self, body: dict[str, Any]) -> dict[str, Any]:
         exclude = body.get("exclude") or []
@@ -100,6 +110,20 @@ class ViewerState:
                 w.writerows(sorted(rows))
             written.append(str(rl_path))
         return {"written": written, "excluded": len(ex_ids), "relabelled": len(rows), "ignored_unknown": unknown}
+
+
+def _inside(root: Path, rel: str | None) -> Path | None:
+    if rel is None:
+        return None
+    try:
+        real = (root / rel).resolve(strict=True)
+    except (OSError, RuntimeError, ValueError):
+        return None
+    if real != root and root not in real.parents:
+        return None
+    if not real.is_file() or real.suffix.lower() not in MEDIA_EXTS:
+        return None
+    return real
 
 
 def _static(name: str) -> bytes:
@@ -178,7 +202,7 @@ class Handler(BaseHTTPRequestHandler):
             elif path.startswith("/static/") and path[8:] in STATIC:
                 self._send(200, _static(path[8:]), STATIC[path[8:]])
             elif path == "/api/findings":
-                self._json(200, st.index.overview(has_dataset=st.dataset is not None))
+                self._json(200, st.index.overview(has_dataset=st.dataset is not None or bool(st.evidence_files)))
             elif path.startswith("/api/finding/"):
                 f = st.index.finding(path.rsplit("/", 1)[1])
                 self._json(200, f) if f else self._error(404, "no such finding")
@@ -187,7 +211,7 @@ class Handler(BaseHTTPRequestHandler):
                 if len(parts) != 5 or not parts[4].isdigit():
                     self._error(404, "bad pair path")
                     return
-                pair = st.index.pair(parts[3], int(parts[4]), lambda sid: st.media_path(sid) is not None)
+                pair = st.index.pair(parts[3], int(parts[4]), st.media_kind)
                 self._json(200, pair) if pair else self._error(404, "no such pair")
             elif path == "/api/media":
                 self._media((query.get("sid") or [""])[0])
@@ -241,14 +265,16 @@ class Handler(BaseHTTPRequestHandler):
         if size > MAX_MEDIA:
             self._error(413, "file too large to preview")
             return
-        ctype = "text/plain; charset=utf-8" if p.suffix.lower() == ".txt" else \
+        ctype = "text/plain; charset=utf-8" if p.suffix.lower() in TEXT_EXTS else \
             (mimetypes.guess_type(p.name)[0] or "application/octet-stream")
         self._send(200, p.read_bytes(), ctype)
 
 
 def make_server(report: dict[str, Any], dataset: str | Path | None, out_dir: str | Path, port: int = 0,
-                token: str | None = None) -> tuple[ThreadingHTTPServer, ViewerState, str]:
-    state = ViewerState(report, Path(dataset) if dataset else None, Path(out_dir), token)
+                token: str | None = None, evidence: str | Path | None = None,
+                ) -> tuple[ThreadingHTTPServer, ViewerState, str]:
+    state = ViewerState(report, Path(dataset) if dataset else None, Path(out_dir), token,
+                        Path(evidence) if evidence else None)
     handler = type("BoundHandler", (Handler,), {"state": state})
     server = ThreadingHTTPServer(("127.0.0.1", port), handler)
     server.daemon_threads = True

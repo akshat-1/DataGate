@@ -210,9 +210,20 @@ and draws label distribution charts. Keys: `j`/`k` move between findings, `n`/`p
 excludes the sample and `r` keeps it. Decisions are stored in the browser; **Export** writes
 `triage/exclude_ids.json` (readable by `audit --exclude`) and `relabel_suggestions.csv`.
 
+For remote datasets, add `--save-evidence DIR` to the audit. While the scan streams, it writes small previews
+(JPEGs of at most 256 px, or text and table-row snippets) to a size-capped spool (`--evidence-max-mb`, default
+256). Afterwards it keeps only the samples that appear as evidence in a finding, with `DIR/index.json`.
+Nothing is downloaded a second time. `datagate view report.json --evidence DIR` serves those previews; an
+`evidence/` folder next to the report is picked up automatically.
+
+```bash
+datagate audit hf://datasets/org/name --save-evidence evidence/ --out report.json
+datagate view report.json            # finds ./evidence next to report.json
+```
+
 The viewer binds only to 127.0.0.1. It rejects requests whose Host header is not a loopback name, and it
-needs the per-session token printed at start-up. It serves media only from inside `--dataset`, after resolving
-symlinks, and it never writes to the dataset. It loads nothing from the network.
+needs the per-session token printed at start-up. It serves media only from inside `--dataset` or the evidence
+folder, after resolving symlinks, and it never writes to the dataset. It loads nothing from the network.
 
 ### Benchmark
 

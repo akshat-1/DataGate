@@ -73,14 +73,15 @@ class ReportIndex:
                 "has_dataset": has_dataset, "suspects": len(self._suspect_rows()), "findings": brief}
 
     def _side(self, sid: str | None, split: str | None, thumb: str | None,
-              has_media: Callable[[str], bool]) -> dict[str, Any] | None:
+              media_kind: Callable[[str], str | None]) -> dict[str, Any] | None:
         if not sid:
             return None
-        media = f"/api/media?sid={quote(sid, safe='')}" if has_media(sid) else None
+        kind = media_kind(sid)
+        media = f"/api/media?sid={quote(sid, safe='')}" if kind else None
         return {"sample_id": sid, "split": split, "media_url": media, "thumbnail": thumb,
-                "is_text_file": bool(media and sid.lower().endswith(".txt"))}
+                "is_text_file": kind == "text"}
 
-    def pair(self, fid: str, i: int, has_media: Callable[[str], bool]) -> dict[str, Any] | None:
+    def pair(self, fid: str, i: int, media_kind: Callable[[str], str | None]) -> dict[str, Any] | None:
         f = self.by_id.get(fid)
         ev = (f or {}).get("evidence_samples") or []
         if f is None or not 0 <= i < len(ev):
@@ -88,9 +89,9 @@ class ReportIndex:
         e = ev[i]
         return {"finding_id": fid, "rule_code": f.get("rule_code"), "index": i, "total": len(ev),
                 "detail": e.get("detail"),
-                "sample": self._side(e.get("sample_id"), e.get("split"), e.get("thumbnail"), has_media),
+                "sample": self._side(e.get("sample_id"), e.get("split"), e.get("thumbnail"), media_kind),
                 "related": self._side(e.get("related_sample_id"), e.get("related_split"),
-                                      e.get("related_thumbnail"), has_media)}
+                                      e.get("related_thumbnail"), media_kind)}
 
     def suspects(self) -> dict[str, Any]:
         f = next((f for f in self.findings if f.get("rule_code") == "SUSPECTED_LABEL_ERROR"), None)

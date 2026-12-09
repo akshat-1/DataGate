@@ -49,6 +49,7 @@ dev = [
   "scikit-learn>=1.3",
   "fsspec>=2023.1",
   "psutil>=5.9",
+  "websockets>=12",
 ]
 
 [project.scripts]
@@ -63,6 +64,7 @@ addopts = "-ra --allow-hosts=127.0.0.1,127.0.0.2,localhost,::1 -m 'not live and 
 markers = [
   "live: hits real public URLs (opt-in, never in CI)",
   "perf: performance / memory tests (run with -m perf)",
+  "browser: headless-Chrome UI tests (skipped when no Chrome/Chromium is found)",
 ]
 timeout = 180
 

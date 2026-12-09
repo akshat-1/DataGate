@@ -271,7 +271,10 @@
       relabel: Object.keys(d.relabel).map(function (sid) { const r = d.relabel[sid]; return { sample_id: sid, split: r.split, given: r.given, suggested: r.suggested }; }),
     };
     api("/api/export", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
-      .then(function (r) { toast("wrote " + r.excluded + " exclusions, " + r.relabelled + " relabels"); })
+      .then(function (r) {
+        const n = function (k, word) { return k + " " + word + (k === 1 ? "" : "s"); };
+        toast("wrote " + n(r.excluded, "exclusion") + ", " + n(r.relabelled, "relabel"));
+      })
       .catch(function (e) { toast("export failed: " + e.message); });
   }
 

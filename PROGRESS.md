@@ -262,7 +262,7 @@ Peak RSS ≈ 430 MB, running all three in one process.
 | Exit gate: scripted new-user journey | ✅ | – | `test_new_user_journey.py` |
 
 ### Test results (2026-12-09)
-- `pytest`: **315 passed** in about 100 s (1 perf and 1 live test deselected). Offline, CUDA hidden.
+- `pytest`: **320 passed** in about 105 s (1 perf and 1 live test deselected). Offline, CUDA hidden.
 - `ruff`: clean. `mypy src`: no issues in 123 files.
 
 ### Exit gate
@@ -285,17 +285,22 @@ Peak RSS ≈ 430 MB, running all three in one process.
 - The worker-memory rule needs a steady trend (r² ≥ 0.7) and at least 64 MB of growth. The epoch extrapolation uses the dataset length divided by the worker count, and is HIGH at 2 GB or more per worker.
 - A loader that cannot be rebuilt (for example a custom DataLoader subclass) falls back to batch-level timing of the original.
 
-### Known limitations
-- `audit --save-evidence` (an on-disk evidence sidecar for remote samples) is not implemented. For remote datasets the viewer shows the embedded thumbnails and text snippets from the report.
-- The viewer UI was exercised through its API in tests; the browser walkthrough is the manual checklist below.
-
-### Manual browser checklist (`datagate view report.json --dataset DIR --open`)
-- [ ] The findings list filters by severity, category and text; `j`/`k` move the selection.
-- [ ] An image duplicate shows both images and the overlay slider; `a`/`r` mark the sample and move to the next evidence item.
-- [ ] Two `.txt` samples show highlighted differing words.
-- [ ] The label-suspects tab: `a` relabel, `x` exclude, `r` keep; decisions survive a page reload.
-- [ ] The distributions tab draws one bar chart per split.
-- [ ] **Export** shows a toast, and `triage/exclude_ids.json` works with `audit --exclude`.
+### Follow-ups (completed)
+- **`audit --save-evidence DIR`** (`reporting/evidence_store.py`). An `EvidenceSpool` detector rides the scan. For images it re-encodes the pixels the feature extractor already decoded (the keep-pixels predicates of the spool and the semantic sampler are OR-combined); for text samples and table rows it writes snippets. The spool lives in `DIR/.spool` under a byte cap (`--evidence-max-mb`). After the audit, only evidence samples are moved to `DIR/media/`, `DIR/index.json` is written, and the spool is removed, also on error. The fingerprint-cache shortcut is disabled with this flag, because a cache hit skips the stream. `datagate view --evidence DIR` (or `./evidence` auto-detected next to the report) serves these previews, with the same real-path containment check. Tests (`test_save_evidence.py`):
+  - remote ZIP previews (both sides of a duplicate pair, JPEG ≤ 256 px, only evidence samples kept, spool removed);
+  - **identical `bytes_transferred` with and without the flag**;
+  - the viewer serving remote previews and refusing a tampered `../` index entry;
+  - HF Parquet row previews (JSON);
+  - the cap reached (`spool_full`), and `--evidence-max-mb 0` gives exit 2.
+- **Automated browser walkthrough** (`tests/browser/test_viewer_browser.py`, marker `browser`). Headless Chrome is driven over the DevTools protocol (the `websockets` dev dependency); the test is skipped when no Chrome/Chromium is found (`DATAGATE_CHROME` overrides the path). It covers the former manual checklist:
+  - text and severity filters, `j`/`k`;
+  - an image pair with both images decoded and the overlay slider, then `a`, with the decision stored in localStorage;
+  - text-diff `<mark>`s on the differing words;
+  - the suspects queue: `a` relabel and `x` exclude, which survive a page reload;
+  - one SVG chart per split;
+  - Export toast plus file contents.
+  
+  It also asserts: no console errors or exceptions (CSP violations would show here), hostile `<img onerror>` text in the report stays inert, and every request goes to 127.0.0.1. Screenshots are kept when `DATAGATE_BROWSER_SHOTS=dir` is set. **It found a real nit:** the browser's automatic `/favicon.ico` request had no token, so it got a 403 and a console error. The page now declares an inline empty icon.
 
 
 ## Cross-platform CI (GitHub Actions, `.github/workflows/ci.yml`)

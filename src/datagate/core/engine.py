@@ -303,7 +303,7 @@ def _scan(spec: SourceSpec, cfg: ResolvedConfig, adapter: Any, budget: Budget, e
                                  fingerprints=cfg.enabled("exact_dups") or cfg.enabled("near_dups"),
                                  minhash=cfg.enabled("near_dups"),
                                  text_min_chars=int(cfg.threshold("text_min_chars")), seed=cfg.raw.seed,
-                                 keep_pixels=next((d.wants for d in detectors if hasattr(d, "wants")), None))
+                                 keep_pixels=_combine_wants(detectors))
     tracker = _SplitTracker()
     t_read = time.perf_counter()
     chunks = adapter.iter_chunks()
@@ -373,6 +373,16 @@ def _scan(spec: SourceSpec, cfg: ResolvedConfig, adapter: Any, budget: Budget, e
     if cache is not None:
         cache.save(report, store)
     return report
+
+
+def _combine_wants(detectors: list[Detector]) -> Any:
+    """One keep-pixels predicate for the feature extractor: true when any detector wants the pixels."""
+    preds = [d.wants for d in detectors if hasattr(d, "wants")]
+    if not preds:
+        return None
+    if len(preds) == 1:
+        return preds[0]
+    return lambda split, sid: any(p(split, sid) for p in preds)
 
 
 def split_filter_of(adapter: Any) -> list[str] | None:
