@@ -55,6 +55,7 @@ def audit(
     max_samples: Optional[int] = typer.Option(None, "--max-samples", help="Sample cap (remote default 20000; local: unlimited)."),  # noqa: UP045
     max_download_mb: Optional[float] = typer.Option(None, "--max-download-mb", help="Remote byte cap in MB (default 500)."),  # noqa: UP045
     remote_files: Optional[list[str]] = typer.Option(None, "--remote-files", help="Glob(s) selecting remote files, e.g. '*.parquet'."),  # noqa: UP045
+    anon: bool = typer.Option(False, "--anon", help="Cloud buckets (s3/gs/az): read public data without credentials."),
     label_column: Optional[str] = typer.Option(None, "--label-column"),  # noqa: UP045
     text_column: Optional[str] = typer.Option(None, "--text-column"),  # noqa: UP045
     image_column: Optional[str] = typer.Option(None, "--image-column"),  # noqa: UP045
@@ -95,7 +96,7 @@ def audit(
                     "split_column": split_column, "id_column": id_column, "group_column": group_column,
                     "timestamp_column": time_column},
         "remote": {"mode": mode, "max_samples": max_samples, "max_download_mb": max_download_mb,
-                   "files": _csv_list(remote_files) or None},
+                   "files": _csv_list(remote_files) or None, "anon": True if anon else None},
         "code": {"target_columns": _csv_list(target_column) or None},
         "semantic": {"enabled": True if semantic or encoder or embeddings or semantic_max_samples else None,
                      "encoder": encoder, "embeddings": embeddings, "label_noise": True if label_noise else None,

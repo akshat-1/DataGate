@@ -59,5 +59,8 @@ def open_source(spec: SourceSpec, cfg: ResolvedConfig, budget: Budget, events: E
         from datagate.connectors.remote.gdrive import open_gdrive
 
         return open_gdrive(spec, cfg, budget, events, staging, client, split_filter)
-    raise UnsupportedSource(f"cloud object storage ({spec.original.split('://')[0]}://) is planned for a later release",
-                            hint="sync the files locally (e.g. `aws s3 sync`) and audit the folder")
+    if spec.provider == "cloud":
+        from datagate.connectors.remote.cloud_store import open_cloud
+
+        return open_cloud(spec, cfg, budget, events, staging, split_filter)
+    raise UnsupportedSource(f"unsupported source provider {spec.provider}")

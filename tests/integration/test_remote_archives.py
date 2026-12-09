@@ -8,7 +8,7 @@ import numpy as np
 from PIL import Image
 
 from datagate.core.engine import run_audit
-from datagate.core.models import AccessMode
+from datagate.core.models import AccessMode, CoverageBadge
 
 
 def _jpeg(rng: np.random.Generator, side: int = 96) -> bytes:
@@ -172,3 +172,12 @@ def test_local_plain_tar_is_indexed(tmp_path, cfg_factory):
     path.write_bytes(_class_sorted_tar(classes=4, per_class=30))
     report = run_audit(str(path), cfg_factory(remote={"max_samples": 20}))
     assert set(report.dataset.splits[0].label_counts) == {f"class{c}" for c in range(4)}
+
+
+def test_planned_parquet_scan_is_never_reported_complete(tmp_path, cfg_factory):
+    # per-split quotas (1000 each) leave budget unused, so only the planner knows train was not fully read
+    (tmp_path / "train.parquet").write_bytes(_shard(0, rows=5000))  # 10 row groups of 500 -> exactly 2 picked
+    (tmp_path / "test.parquet").write_bytes(_shard(1, rows=200))
+    report = run_audit(str(tmp_path), cfg_factory(remote={"max_samples": 2000}))
+    assert {s.name: s.samples for s in report.dataset.splits} == {"train": 1000, "test": 200}
+    assert report.coverage_badge == CoverageBadge.LOCAL_BOUNDED

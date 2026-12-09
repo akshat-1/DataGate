@@ -37,6 +37,7 @@ class RemoteConfig(_Strict):
     max_row_kb: float = 1024
     max_compression_ratio: float = 200
     timeout_s: float = 30
+    anon: bool = False  # cloud buckets: read public data without credentials
 
 
 class ChecksConfig(_Strict):

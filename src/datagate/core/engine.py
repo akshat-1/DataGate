@@ -29,7 +29,7 @@ from datagate.config.loader import ResolvedConfig
 from datagate.connectors.factory import open_source
 from datagate.connectors.layout import order_splits
 from datagate.connectors.remote.budget import MB, Budget, Staging
-from datagate.connectors.remote.http_client import HttpClient
+from datagate.connectors.remote.http_client import HttpClient, RetryPolicy
 from datagate.connectors.remote.resolver import SourceSpec, resolve
 from datagate.core.errors import EXIT_FINDINGS, EXIT_OK, BudgetExhausted, RemoteAccessError
 from datagate.core.features import FeatureExtractor
@@ -175,7 +175,8 @@ def _run_data_audit(target: str, cfg: ResolvedConfig, *, split_filter: list[str]
     events = EventSink()
     remote = spec.provider != "local"
     inspect_only = inspect_only or cfg.remote_mode == "inspect-only"
-    client = HttpClient(budget, timeout=cfg.raw.remote.timeout_s) if remote else None
+    client = HttpClient(budget, timeout=cfg.raw.remote.timeout_s, retry=RetryPolicy(seed=cfg.raw.seed)) \
+        if remote else None
     try:
         with Staging(budget) as staging:
             adapter = open_source(spec, cfg, budget, events, staging, client, split_filter)
@@ -462,7 +463,8 @@ def _measure_throughput(adapter: Any, client: HttpClient) -> float | None:
         if not tree.range_ok(biggest.path):
             return None
         t0 = time.perf_counter()
-        client.fetch_range(tree.url_of(biggest.path), 0, n - 1)
+        fetcher = getattr(tree, "client", None) or client  # cloud trees read through their own fsspec client
+        fetcher.fetch_range(tree.url_of(biggest.path), 0, n - 1)
         dt = max(time.perf_counter() - t0, 1e-6)
         return n / dt
     except (RemoteAccessError, BudgetExhausted):

@@ -7,11 +7,13 @@
 
 from __future__ import annotations
 
+import email.utils
 import io
 import logging
+import random
 import time
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
@@ -57,6 +59,56 @@ class Peek:
     html: str | None
 
 
+RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
+
+
+def _sleep(seconds: float) -> None:  # module-level so tests can swap it out
+    time.sleep(seconds)
+
+
+@dataclass
+class RetryPolicy:
+    """Exponential backoff with full jitter (seeded, so runs are reproducible), capped per attempt and in total.
+
+    `sleep` and `clock` are injectable so tests never actually wait.
+    """
+
+    max_attempts: int = 6
+    max_total: float = 90.0
+    base: float = 0.5
+    cap: float = 20.0
+    seed: int = 0
+    sleep: Callable[[float], None] = field(default=lambda seconds: _sleep(seconds))
+    clock: Callable[[], float] = time.monotonic
+
+    def __post_init__(self) -> None:
+        self._rng = random.Random(self.seed)
+
+    def delay(self, attempt: int, retry_after: str | None) -> float | None:
+        """Seconds to wait before retry `attempt` (1-based); None when Retry-After asks for longer than allowed."""
+        if retry_after:
+            wait = _parse_retry_after(retry_after)
+            if wait is not None:
+                return None if wait > self.max_total else wait
+        return self._rng.uniform(0, min(self.cap, self.base * 2 ** (attempt - 1)))
+
+
+def _parse_retry_after(value: str) -> float | None:
+    value = value.strip()
+    if value.isdigit():
+        return float(value)
+    try:
+        when = email.utils.parsedate_to_datetime(value)
+    except (TypeError, ValueError):
+        return None
+    if when is None:
+        return None
+    import datetime as _dt
+
+    now = _dt.datetime.now(tz=when.tzinfo or _dt.timezone.utc)
+    return max(0.0, (when - now).total_seconds())
+
+
 class HttpClient:
     def __init__(
         self,
@@ -66,13 +118,16 @@ class HttpClient:
         auth_hosts: dict[str, dict[str, str]] | None = None,
         retries: int = 2,
         transport: httpx.BaseTransport | None = None,
+        retry: RetryPolicy | None = None,
     ) -> None:
         self.budget = budget
         self.auth_hosts = auth_hosts or {}
         self.retries = retries
+        self.retry = retry or RetryPolicy()
         self.error_hooks: list[ErrorHook] = []
         self._range_cache: dict[str, bool] = {}
         self.request_count = 0
+        self.retried = 0
         self._client = httpx.Client(
             timeout=httpx.Timeout(timeout, connect=min(timeout, 15.0)),
             follow_redirects=False,
@@ -105,7 +160,7 @@ class HttpClient:
         current = url
         for _hop in range(10):
             hdrs = {**(headers or {}), **self._auth_for(current)}
-            resp = self._send_once(method, current, hdrs, stream, params)
+            resp = self._send_retrying(method, current, hdrs, stream, params)
             params = None  # params are already part of redirect targets
             if resp.status_code in (301, 302, 303, 307, 308) and "location" in resp.headers:
                 resp.close()
@@ -115,6 +170,25 @@ class HttpClient:
                 continue
             return resp
         raise RemoteAccessError(f"too many redirects for {scrub_url(url)}")
+
+    def _send_retrying(self, method: str, url: str, headers: dict[str, str], stream: bool,
+                       params: dict[str, Any] | None) -> httpx.Response:
+        """Retry 429/5xx with exponential backoff + full jitter, honouring Retry-After, within the policy's caps."""
+        policy = self.retry
+        started = policy.clock()
+        attempt = 0
+        while True:
+            resp = self._send_once(method, url, headers, stream, params)
+            if resp.status_code not in RETRY_STATUSES:
+                return resp
+            attempt += 1
+            wait = policy.delay(attempt, resp.headers.get("retry-after"))
+            if attempt >= policy.max_attempts or wait is None or policy.clock() - started + wait > policy.max_total:
+                return resp  # caller maps the final status to a typed error
+            resp.close()
+            self.retried += 1
+            log.info("HTTP %s from %s; retry %d in %.1fs", resp.status_code, scrub_url(url), attempt, wait)
+            policy.sleep(wait)
 
     def _send_once(self, method: str, url: str, headers: dict[str, str], stream: bool,
                    params: dict[str, Any] | None) -> httpx.Response:
@@ -150,8 +224,10 @@ class HttpClient:
         if code in (404, 410):
             raise RemoteNotFound(f"not found: {safe} (HTTP {code})")
         if code == 429:
-            raise RateLimited(f"rate limited by {urlsplit(url).hostname} (HTTP 429)",
-                              hint="wait and retry, or lower --max-samples")
+            raise RateLimited(f"rate limited by {urlsplit(url).hostname} (HTTP 429), still after "
+                              f"{self.retry.max_attempts} attempts",
+                              hint="wait and re-run (add --cache-dir so unchanged sources are not re-read), "
+                                   "or lower --max-samples")
         raise RemoteAccessError(f"HTTP {code} from {safe}")
 
     # -- metadata -----------------------------------------------------------------------------

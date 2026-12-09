@@ -249,6 +249,7 @@ class TreeDatasetAdapter:
                 rgs.extend((t.path, i, md.row_group(i).num_rows) for i in range(md.num_row_groups))
             if sum(r for _, _, r in rgs) <= quota:
                 continue
+            self.complete = False  # some row groups will not be read, even if the picked ones fill the quota exactly
             self._rg_known.update(p for p, _, _ in rgs)
             plan.update(plan_row_groups(rgs, quota))
             files = len({p for p, _, _ in rgs})

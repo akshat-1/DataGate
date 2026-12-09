@@ -25,6 +25,16 @@ def _hermetic_env(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.Temp
     monkeypatch.setenv("KAGGLE_CONFIG_DIR", str(tmp_path_factory.mktemp("kaggle")))
 
 
+@pytest.fixture(autouse=True)
+def retry_sleeps(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """HTTP retry backoff never really sleeps in tests; the requested waits are recorded instead."""
+    from datagate.connectors.remote import http_client
+
+    waits: list[float] = []
+    monkeypatch.setattr(http_client, "_sleep", waits.append)
+    return waits
+
+
 def _datagate_dirs() -> set[str]:
     return {p.name for p in Path(tempfile.gettempdir()).glob(f"datagate-{os.getpid()}-*")}
 
