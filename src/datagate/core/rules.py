@@ -249,6 +249,11 @@ _r("REMOTE_SAMPLING_SKEW", REM, WARN, "Bounded remote sample looks skewed",
 _r("REMOTE_RANGE_UNSUPPORTED", REM, INFO, "Remote host does not support Range requests",
    "The host ignored HTTP Range requests, so files were streamed sequentially or staged.",
    "Prefer a host/mirror that supports Range requests for faster, smaller partial reads.")
+_r("UPSTREAM_DRIFT", REM, WARN, "Upstream data changed since the last audit",
+   "The remote source's files (ETag / content id / size) or the content hashes of re-scanned samples differ "
+   "from the previous audit recorded in the fingerprint cache: the data behind the same URL changed.",
+   "Pin an immutable revision (Hugging Face `@<commit>`, versioned object URLs) and review the change with "
+   "`datagate ci-diff` before re-baselining.")
 
 
 def spec(code: str) -> RuleSpec:

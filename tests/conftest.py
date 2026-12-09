@@ -19,7 +19,7 @@ def _hermetic_env(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.Temp
     monkeypatch.setenv("SOURCE_DATE_EPOCH", "1767225600")  # 2026-01-01T00:00:00Z
     for var in ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "HF_ENDPOINT", "KAGGLE_USERNAME", "KAGGLE_KEY",
                 "GOOGLE_API_KEY", "DATAGATE_HF_DATASETS_SERVER", "DATAGATE_KAGGLE_API", "DATAGATE_GDRIVE_USERCONTENT",
-                "DATAGATE_GDRIVE_WEB", "DATAGATE_GDRIVE_DOCS", "DATAGATE_GDRIVE_API"):
+                "DATAGATE_GDRIVE_WEB", "DATAGATE_GDRIVE_DOCS", "DATAGATE_GDRIVE_API", "DATAGATE_CACHE_DIR"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("HF_HOME", str(tmp_path_factory.mktemp("hf_home")))
     monkeypatch.setenv("KAGGLE_CONFIG_DIR", str(tmp_path_factory.mktemp("kaggle")))

@@ -92,7 +92,9 @@ def open_huggingface(spec: SourceSpec, cfg: ResolvedConfig, budget: Budget, even
         if file_format(path) is None:
             continue
         url = f"{ep}/datasets/{repo}/resolve/{quote(rev, safe='')}/{quote(path)}"
-        entries.append(RemoteEntry(path, url, f.get("size")))
+        lfs = f.get("lfs")
+        oid = (lfs.get("oid") if isinstance(lfs, dict) else None) or f.get("oid")
+        entries.append(RemoteEntry(path, url, f.get("size"), version=f"oid={oid}" if oid else None))
 
     notes: list[str] = []
     if not entries:

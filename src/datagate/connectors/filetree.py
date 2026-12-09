@@ -28,6 +28,7 @@ class Entry:
     size: int | None
     status: str = "ok"  # ok | broken | unreadable
     error: str | None = None
+    version: str | None = None  # change token beyond size: mtime / ETag / CRC / content id (fingerprint cache)
 
 
 @dataclass
@@ -38,6 +39,8 @@ class TreeInfo:
     access_modes: dict[str, AccessMode] = field(default_factory=dict)
     total_bytes: int | None = None
     range_supported: bool | None = None
+    # change tokens for whole-source objects that are not tree entries (a single remote archive's ETag, ...)
+    versions: dict[str, str] = field(default_factory=dict)
 
 
 class FileTree(ABC):
@@ -75,7 +78,8 @@ class LocalTree(FileTree):
             return self._entries
         entries: list[Entry] = []
         if self.root.is_file():
-            entries.append(Entry(self.root.name, self.root.stat().st_size))
+            st = self.root.stat()
+            entries.append(Entry(self.root.name, st.st_size, version=f"mtime={st.st_mtime_ns}"))
         else:
             visited: set[tuple[int, int]] = set()
             self._scan(self.root, "", entries, visited)
@@ -114,15 +118,15 @@ class LocalTree(FileTree):
                     if stat.S_ISDIR(target_stat.st_mode):
                         self._scan(Path(item.path), rel + "/", out, visited)
                     else:
-                        out.append(Entry(rel, target_stat.st_size))
+                        out.append(Entry(rel, target_stat.st_size, version=f"mtime={target_stat.st_mtime_ns}"))
                 elif item.is_dir(follow_symlinks=False):
                     self._scan(Path(item.path), rel + "/", out, visited)
                 elif item.is_file(follow_symlinks=False):
-                    size = item.stat(follow_symlinks=False).st_size
+                    fst = item.stat(follow_symlinks=False)
                     if not os.access(item.path, os.R_OK):
-                        out.append(Entry(rel, size, "unreadable", "permission denied"))
+                        out.append(Entry(rel, fst.st_size, "unreadable", "permission denied"))
                     else:
-                        out.append(Entry(rel, size))
+                        out.append(Entry(rel, fst.st_size, version=f"mtime={fst.st_mtime_ns}"))
             except OSError as exc:
                 out.append(Entry(rel, None, "unreadable", str(exc)))
 
@@ -162,7 +166,7 @@ class ZipTree(FileTree):
             if _unsafe_member(name):
                 out.append(Entry(name, zi.file_size, "unreadable", "unsafe member path"))
             else:
-                out.append(Entry(name, zi.file_size))
+                out.append(Entry(name, zi.file_size, version=f"crc={zi.CRC:08x}"))
         return out
 
     def open(self, path: str) -> IO[bytes]:
@@ -230,7 +234,7 @@ class TarIndexTree(FileTree):
             if _unsafe_member(name):
                 out.append(Entry(name, m.size, "unreadable", "unsafe member path"))
             else:
-                out.append(Entry(name, m.size))
+                out.append(Entry(name, m.size, version=f"mtime={int(m.mtime)}"))
         return out
 
     def open(self, path: str) -> IO[bytes]:
@@ -285,6 +289,7 @@ class RemoteEntry:
     path: str
     url: str
     size: int | None
+    version: str | None = None  # ETag / content id from the listing, when the provider gives one
 
 
 class RemoteTree(FileTree):
@@ -307,7 +312,8 @@ class RemoteTree(FileTree):
         return entry
 
     def walk(self) -> list[Entry]:
-        return [Entry(e.path, e.size) for e in sorted(self._entries.values(), key=lambda e: e.path)]
+        return [Entry(e.path, e.size, version=e.version)
+                for e in sorted(self._entries.values(), key=lambda e: e.path)]
 
     def url_of(self, path: str) -> str:
         return self._get(path).url

@@ -66,6 +66,19 @@ def _map_error(exc: Exception, where: str) -> Exception:
     return RemoteAccessError(f"cloud storage error for {where}: {name}")
 
 
+def _version_of(meta: dict[str, Any]) -> str | None:
+    """Object change token from an fsspec listing: ETag (s3/az), md5/generation (gcs), else modification time."""
+    for key in ("ETag", "etag", "md5Hash", "generation", "version_id", "VersionId"):
+        value = meta.get(key)
+        if value:
+            return f"{key.lower()}={str(value).strip()}"
+    for key in ("LastModified", "last_modified", "mtime", "updated", "created"):
+        value = meta.get(key)
+        if value:
+            return f"modified={value}"
+    return None
+
+
 class FsRangeClient:
     """The slice of HttpClient that RemoteFile needs, over an fsspec filesystem."""
 
@@ -98,6 +111,7 @@ class CloudTree(FileTree):
         self._sizes: dict[str, int] = {}
         self._full: dict[str, str] = {}
         self.notes: list[str] = []
+        self._versions: dict[str, str] = {}
         try:
             if single:
                 listing = {self.root: fs.info(self.root)}
@@ -119,13 +133,16 @@ class CloudTree(FileTree):
                 break
             self._sizes[rel] = int(meta.get("size") or 0)
             self._full[rel] = full
+            token = _version_of(meta)
+            if token:
+                self._versions[rel] = token
         if not self._sizes:
             raise DatasetLayoutError(f"no objects found at {info.display}")
         info.total_bytes = sum(self._sizes.values())
         info.range_supported = True
 
     def walk(self) -> list[Entry]:
-        return [Entry(p, s) for p, s in sorted(self._sizes.items())]
+        return [Entry(p, s, version=self._versions.get(p)) for p, s in sorted(self._sizes.items())]
 
     def range_ok(self, path: str) -> bool:
         return True

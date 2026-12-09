@@ -168,6 +168,7 @@ class SplitSummary(BaseModel):
     modality: str | None = None
     label_counts: dict[str, int] = Field(default_factory=dict)
     label_counts_truncated: bool = False
+    columns: dict[str, str] = Field(default_factory=dict)  # column -> Arrow type, for tabular/text tables
 
 
 class DatasetSummary(BaseModel):

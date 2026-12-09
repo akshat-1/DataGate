@@ -46,6 +46,16 @@ class HeadInfo:
     etag: str | None
     content_type: str | None
     content_disposition: str | None
+    last_modified: str | None = None
+
+    @property
+    def version(self) -> str | None:
+        """Change token for the fingerprint cache: ETag, else Last-Modified."""
+        if self.etag:
+            return f"etag={self.etag.strip()}"
+        if self.last_modified:
+            return f"modified={self.last_modified.strip()}"
+        return None
 
 
 @dataclass
@@ -272,6 +282,7 @@ class HttpClient:
             etag=resp.headers.get("etag"),
             content_type=resp.headers.get("content-type"),
             content_disposition=resp.headers.get("content-disposition"),
+            last_modified=resp.headers.get("last-modified"),
         )
 
     def peek(self, url: str, params: dict[str, Any] | None = None, html_limit: int = 2 * 1024 * 1024) -> Peek:
@@ -311,7 +322,7 @@ class HttpClient:
                 total = int(cl) if cl and cl.isdigit() and resp.status_code == 200 else None
             return HeadInfo(url, str(resp.request.url), resp.status_code, total, resp.status_code == 206,
                             resp.headers.get("etag"), resp.headers.get("content-type"),
-                            resp.headers.get("content-disposition"))
+                            resp.headers.get("content-disposition"), resp.headers.get("last-modified"))
         finally:
             resp.close()
 

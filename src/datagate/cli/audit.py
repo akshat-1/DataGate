@@ -56,6 +56,8 @@ def audit(
     max_download_mb: Optional[float] = typer.Option(None, "--max-download-mb", help="Remote byte cap in MB (default 500)."),  # noqa: UP045
     remote_files: Optional[list[str]] = typer.Option(None, "--remote-files", help="Glob(s) selecting remote files, e.g. '*.parquet'."),  # noqa: UP045
     anon: bool = typer.Option(False, "--anon", help="Cloud buckets (s3/gs/az): read public data without credentials."),
+    cache_dir: Optional[str] = typer.Option(None, "--cache-dir", help="Fingerprint cache: reuse results for unchanged sources and flag upstream drift (also DATAGATE_CACHE_DIR)."),  # noqa: UP045
+    no_cache: bool = typer.Option(False, "--no-cache", help="Ignore the fingerprint cache for this run."),
     label_column: Optional[str] = typer.Option(None, "--label-column"),  # noqa: UP045
     text_column: Optional[str] = typer.Option(None, "--text-column"),  # noqa: UP045
     image_column: Optional[str] = typer.Option(None, "--image-column"),  # noqa: UP045
@@ -98,6 +100,7 @@ def audit(
         "remote": {"mode": mode, "max_samples": max_samples, "max_download_mb": max_download_mb,
                    "files": _csv_list(remote_files) or None, "anon": True if anon else None},
         "code": {"target_columns": _csv_list(target_column) or None},
+        "cache": {"dir": cache_dir, "enabled": False if no_cache else None},
         "semantic": {"enabled": True if semantic or encoder or embeddings or semantic_max_samples else None,
                      "encoder": encoder, "embeddings": embeddings, "label_noise": True if label_noise else None,
                      "max_train": semantic_max_samples, "max_eval": semantic_max_samples},

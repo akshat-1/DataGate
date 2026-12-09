@@ -78,6 +78,12 @@ class ReportConfig(_Strict):
     embed_thumbnails: bool = True
 
 
+class CacheConfig(_Strict):
+    dir: str | None = None  # fingerprint cache directory; off unless set here, by --cache-dir or DATAGATE_CACHE_DIR
+    max_mb: float = 512
+    enabled: bool = True  # --no-cache turns it off even when a directory is configured
+
+
 class DataGateConfig(_Strict):
     preset: Literal["quick", "standard", "strict"] = "standard"
     fail_on: Severity | None = None
@@ -91,6 +97,7 @@ class DataGateConfig(_Strict):
     code: CodeConfig = Field(default_factory=CodeConfig)
     semantic: SemanticConfig = Field(default_factory=SemanticConfig)
     report: ReportConfig = Field(default_factory=ReportConfig)
+    cache: CacheConfig = Field(default_factory=CacheConfig)
 
     @field_validator("fail_on", mode="before")
     @classmethod

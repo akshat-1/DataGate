@@ -4,11 +4,16 @@ from __future__ import annotations
 
 import logging
 import os
+import re
+import sqlite3
 import time
 from collections import Counter, defaultdict
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
+
+import numpy as np
 
 from datagate import __version__
 from datagate.checks.base import AuditContext, Detector
@@ -50,6 +55,13 @@ from datagate.core.models import (
 )
 from datagate.core.records import EventSink, SampleChunk
 from datagate.core.scrub import scrub_text
+from datagate.remediation.fingerprint_cache import (
+    FingerprintCache,
+    collect_validators,
+    config_fingerprint,
+    drift_finding,
+    resolve_cache_dir,
+)
 
 log = logging.getLogger("datagate.engine")
 
@@ -63,6 +75,7 @@ class ProbeSpec:
     timeout: float = 120.0
     allow_gpu: bool = False
 MAX_LABELS_TRACKED = 1000
+MAX_COLUMNS_TRACKED = 500
 
 
 def build_detectors(cfg: ResolvedConfig, *, local: bool = True) -> list[Detector]:
@@ -137,10 +150,16 @@ class _SplitTracker:
         self.labels: dict[str, Counter[str]] = defaultdict(Counter)
         self.truncated: set[str] = set()
         self.modality: dict[str, str] = {}
+        self.columns: dict[str, dict[str, str]] = defaultdict(dict)
 
     def observe(self, chunk: SampleChunk) -> None:
         self.counts[chunk.split] += len(chunk)
         self.modality.setdefault(chunk.split, chunk.modality.value)
+        if chunk.table is not None:
+            cols = self.columns[chunk.split]
+            for f in chunk.table.schema:
+                if f.name not in cols and len(cols) < MAX_COLUMNS_TRACKED:
+                    cols[f.name] = str(f.type)
         if chunk.labels is None:
             return
         lab = self.labels[chunk.split]
@@ -154,7 +173,7 @@ class _SplitTracker:
     def summaries(self) -> list[SplitSummary]:
         return [SplitSummary(name=s, samples=self.counts[s], modality=self.modality.get(s),
                              label_counts=dict(sorted(self.labels[s].items())),
-                             label_counts_truncated=s in self.truncated)
+                             label_counts_truncated=s in self.truncated, columns=dict(self.columns.get(s, {})))
                 for s in order_splits(list(self.counts))]
 
 
@@ -177,13 +196,20 @@ def _run_data_audit(target: str, cfg: ResolvedConfig, *, split_filter: list[str]
     inspect_only = inspect_only or cfg.remote_mode == "inspect-only"
     client = HttpClient(budget, timeout=cfg.raw.remote.timeout_s, retry=RetryPolicy(seed=cfg.raw.seed)) \
         if remote else None
+    cache = _open_cache(cfg) if not inspect_only else None
     try:
         with Staging(budget) as staging:
             adapter = open_source(spec, cfg, budget, events, staging, client, split_filter)
             try:
                 if inspect_only:
                     return _inspect_report(spec, cfg, adapter, budget, client, started)
-                return _scan(spec, cfg, adapter, budget, events, started)
+                session = None
+                if cache is not None:
+                    session = _CacheSession(cache, spec, cfg, adapter, split_filter)
+                    hit = session.reuse(budget, started)
+                    if hit is not None:
+                        return hit
+                return _scan(spec, cfg, adapter, budget, events, started, session)
             finally:
                 close = getattr(adapter, "close", None)
                 if close is not None:
@@ -191,10 +217,73 @@ def _run_data_audit(target: str, cfg: ResolvedConfig, *, split_filter: list[str]
     finally:
         if client is not None:
             client.close()
+        if cache is not None:
+            cache.close()
+
+
+def _open_cache(cfg: ResolvedConfig) -> FingerprintCache | None:
+    if not cfg.raw.cache.enabled:
+        return None
+    directory = resolve_cache_dir(cfg.raw.cache.dir)
+    if directory is None:
+        return None
+    try:
+        return FingerprintCache(directory, max_mb=cfg.raw.cache.max_mb)
+    except (OSError, sqlite3.Error) as exc:
+        log.warning("fingerprint cache unavailable (%s); continuing without it", exc)
+        return None
+
+
+class _CacheSession:
+    """Fingerprint-cache bookkeeping for one audit: reuse, drift findings, save."""
+
+    def __init__(self, cache: FingerprintCache, spec: SourceSpec, cfg: ResolvedConfig, adapter: Any,
+                 split_filter: list[str] | None) -> None:
+        self.cache = cache
+        self.spec = spec
+        self.source = spec.display + (f" [splits: {','.join(sorted(split_filter))}]" if split_filter else "")
+        self.config = config_fingerprint(cfg.raw.model_dump(mode="json"), split_filter)
+        self.validators = collect_validators(adapter)
+
+    def reuse(self, budget: Budget, started: float) -> AuditReport | None:
+        cached = self.cache.lookup(self.source, self.config, self.validators)
+        if cached is None:
+            return None
+        report = AuditReport.model_validate_json(cached)
+        note = (f"results reused from the fingerprint cache: all {len(self.validators.files)} file(s) are unchanged "
+                "since the previous audit with this configuration (no samples were read)")
+        report.dataset.inferences = [*report.dataset.inferences, note]
+        report.generated_at = now_iso()
+        report.perf = {"total_seconds": round(time.perf_counter() - started, 3), "cache_hit": 1.0,
+                       "bytes_read_now": float(budget.bytes_transferred)}
+        return finalize_report(report)
+
+    def findings(self, store: FingerprintStore | None, max_evidence: int) -> list[Finding]:
+        drift = self.cache.drift(self.source, self.validators, _store_samples(store))
+        if drift is None or not drift.any or self.spec.provider == "local":
+            return []  # local edits are expected; only remote sources can drift "behind the same URL"
+        pinned = bool(self.spec.revision and re.fullmatch(r"[0-9a-f]{40}", self.spec.revision))
+        return [drift_finding(drift, pinned=pinned, max_evidence=max_evidence)]
+
+    def save(self, report: AuditReport, store: FingerprintStore | None) -> None:
+        try:
+            self.cache.save(self.source, self.config, self.validators, report.model_dump_json(),
+                            _store_samples(store))
+        except sqlite3.Error as exc:
+            log.warning("could not update the fingerprint cache: %s", exc)
+
+
+def _store_samples(store: FingerprintStore | None) -> Iterator[tuple[str, int | None, str | None]]:
+    if store is None:
+        return
+    content = store.content.view().view(np.int64)
+    valid = store.valid.view()
+    for i, sid in enumerate(store.sample_ids):
+        yield sid, int(content[i]) if valid[i] else None, store.label_of(i)
 
 
 def _scan(spec: SourceSpec, cfg: ResolvedConfig, adapter: Any, budget: Budget, events: EventSink,
-          started: float) -> AuditReport:
+          started: float, cache: _CacheSession | None = None) -> AuditReport:
     detectors = build_detectors(cfg, local=spec.provider == "local")
     extractor = FeatureExtractor(events, workers=cfg.raw.workers, max_bytes=budget.max_member_bytes,
                                  max_pixels=int(cfg.threshold("max_image_pixels")),
@@ -226,6 +315,9 @@ def _scan(spec: SourceSpec, cfg: ResolvedConfig, adapter: Any, budget: Budget, e
     for det in detectors:
         findings.extend(det.finalize(ctx))
     findings.extend(_coverage_findings(adapter, remote_meta, budget))
+    store = next((d for d in detectors if isinstance(d, FingerprintStore)), None)
+    if cache is not None:
+        findings.extend(cache.findings(store, cfg.raw.report.max_evidence))
     findings = _post_process(findings, cfg, bounded)
 
     total = sum(tracker.counts.values())
@@ -256,7 +348,10 @@ def _scan(spec: SourceSpec, cfg: ResolvedConfig, adapter: Any, budget: Budget, e
         perf={"total_seconds": round(elapsed, 3), "scan_seconds": round(scan_s, 3),
               "samples_per_second": round(total / scan_s, 1) if scan_s > 0 else 0.0},
     )
-    return finalize_report(report)
+    report = finalize_report(report)
+    if cache is not None:
+        cache.save(report, store)
+    return report
 
 
 def split_filter_of(adapter: Any) -> list[str] | None:

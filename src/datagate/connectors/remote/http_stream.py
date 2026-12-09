@@ -78,12 +78,14 @@ def open_http(spec: SourceSpec, cfg: ResolvedConfig, budget: Budget, events: Eve
     return open_single_file(client, cfg, budget, events, staging, split_filter, provider="http",
                             display=scrub_url(spec.url), url=head.final_url or spec.url,
                             name=filename_for(head.final_url or spec.url, head.content_disposition),
-                            size=head.size, content_type=head.content_type, accept_ranges=head.accept_ranges)
+                            size=head.size, content_type=head.content_type, accept_ranges=head.accept_ranges,
+                            version=head.version)
 
 
 def open_single_file(client: HttpClient, cfg: ResolvedConfig, budget: Budget, events: EventSink, staging: Staging,
                      split_filter: list[str] | None, *, provider: str, display: str, url: str, name: str,
-                     size: int | None, content_type: str | None, accept_ranges: bool) -> Any:
+                     size: int | None, content_type: str | None, accept_ranges: bool,
+                     version: str | None = None) -> Any:
     """Adapter for one remote file: tabular streams/range reads, ZIP via central directory, TAR streams."""
     fmt = file_format(name)
     if fmt in (None, "image", "text"):
@@ -102,7 +104,9 @@ def open_single_file(client: HttpClient, cfg: ResolvedConfig, budget: Budget, ev
     if file_format(name) != fmt:
         name = f"{PurePosixPath(name).stem or 'data'}.{fmt}"
     info = TreeInfo(provider=provider, display=display, is_remote=True, total_bytes=size, range_supported=range_ok)
-    tree = RemoteTree(client, [RemoteEntry(name, url, size)], staging, info)
+    if version:
+        info.versions[name] = version
+    tree = RemoteTree(client, [RemoteEntry(name, url, size, version=version)], staging, info)
     if fmt == "zip":
         if range_ok:
             assert size is not None
