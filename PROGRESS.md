@@ -300,7 +300,7 @@ Peak RSS ≈ 430 MB, running all three in one process.
   - one SVG chart per split;
   - Export toast plus file contents.
   
-  It also asserts: no console errors or exceptions (CSP violations would show here), hostile `<img onerror>` text in the report stays inert, and every request goes to 127.0.0.1. Screenshots are kept when `DATAGATE_BROWSER_SHOTS=dir` is set. **It found a real nit:** the browser's automatic `/favicon.ico` request had no token, so it got a 403 and a console error. The page now declares an inline empty icon.
+  It also asserts: no console errors or exceptions (CSP violations would show here), hostile `<img onerror>` text in the report stays inert, and every request goes to 127.0.0.1. Screenshots are kept when `DATAGATE_BROWSER_SHOTS=dir` is set. **It found two real issues.** First, a stale-response race: selecting a finding while a previous evidence request was in flight let the old response re-render the pair view; it showed on Windows CI. Responses for superseded navigations are now dropped (a sequence number). Second, the browser's automatic `/favicon.ico` request had no token, so it got a 403 and a console error. The page now declares an inline empty icon.
 
 
 ## Cross-platform CI (GitHub Actions, `.github/workflows/ci.yml`)
@@ -308,7 +308,7 @@ Peak RSS ≈ 430 MB, running all three in one process.
 | Job | Matrix | What runs |
 |---|---|---|
 | `lint` | ubuntu, py3.12 | `ruff check src tests`, `mypy src` (CI uses numpy 2 type stubs) |
-| `test` | ubuntu / macOS / Windows × py3.10–3.13 (12 jobs) | full offline `pytest`, `datagate demo --check`, `datagate doctor` |
+| `test` | ubuntu and Windows × py3.10–3.13, macOS × py3.10 and 3.13 (10 jobs; scarce macOS runners cancelled queued jobs) | full offline `pytest`, `datagate demo --check`, `datagate doctor` |
 | `torch` | ubuntu / macOS / Windows, py3.12 + CPU torch | full suite including probe/profiler/mini-torch tests, then `datagate benchmark -j 4` (scorecards uploaded as artifacts) |
 
 The first CI rounds found these portability problems, and all are fixed:

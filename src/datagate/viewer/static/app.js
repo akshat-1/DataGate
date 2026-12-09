@@ -5,7 +5,8 @@
   const TOKEN = document.querySelector('meta[name="dg-token"]').content;
   const SEVS = ["CRITICAL", "HIGH", "WARN", "INFO"];
   const state = { overview: null, findings: [], visible: [], sel: -1, ev: 0, pair: null,
-                  suspects: [], susSel: 0, decisions: { exclude: {}, keep: {}, relabel: {} } };
+                  suspects: [], susSel: 0, decisions: { exclude: {}, keep: {}, relabel: {} },
+                  seq: 0 };  // bumped on every navigation; responses for an older seq are dropped
   let storeKey = "datagate-view";
 
   function api(path, opts) {
@@ -89,7 +90,10 @@
     document.querySelectorAll("#list li").forEach(function (li, k) { li.classList.toggle("sel", k === i); });
     const cur = document.querySelector("#list li.sel"); if (cur) cur.scrollIntoView({ block: "nearest" });
     const brief = state.visible[i];
-    api("/api/finding/" + encodeURIComponent(brief.finding_id)).then(renderDetail).catch(function (e) { toast(e.message); });
+    const seq = ++state.seq;
+    api("/api/finding/" + encodeURIComponent(brief.finding_id)).then(function (f) {
+      if (seq === state.seq) renderDetail(f);
+    }).catch(function (e) { toast(e.message); });
   }
 
   function renderDetail(f) {
@@ -131,8 +135,11 @@
   }
 
   function loadPair(fid, i) {
-    api("/api/pair/" + encodeURIComponent(fid) + "/" + i).then(function (p) { state.pair = p; renderPair(p); })
-      .catch(function (e) { toast(e.message); });
+    const seq = ++state.seq;
+    api("/api/pair/" + encodeURIComponent(fid) + "/" + i).then(function (p) {
+      if (seq !== state.seq || !document.getElementById("pairbox")) return;  // stale response
+      state.pair = p; renderPair(p);
+    }).catch(function (e) { toast(e.message); });
   }
 
   function decisionOf(sid) {

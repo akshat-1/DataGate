@@ -185,7 +185,8 @@ async def _walkthrough(url: str, port: int, shots: Path) -> dict:
                      " && document.querySelectorAll('#pairbox .side .sid').length===2")
         await p.wait("[...document.querySelectorAll('#pairbox .side img')].filter(i=>i.complete&&i.naturalWidth>0).length===2")
         out["overlay"] = await p.wait("!!document.querySelector('#pairbox .compare input, #pairbox input[type=range]')")
-        sid = await p.js("document.querySelectorAll('#pairbox .side .sid')[1].textContent")
+        sid = await p.wait("(()=>{const s=document.querySelectorAll('#pairbox .side .sid');"
+                           "return s.length===2 && s[1].textContent})()")
         await p.key("a")
         out["excluded"] = await p.wait("(()=>{const d=JSON.parse(localStorage.getItem(Object.keys(localStorage)"
                                        ".find(k=>k.startsWith('datagate-view'))));"
