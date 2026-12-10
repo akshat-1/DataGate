@@ -27,14 +27,16 @@ def test_dispatch_rejects_unknown_module() -> None:
         _launch.dispatch(["datagate", _launch.RUN_MODULE_FLAG, "os"])
 
 
-def test_double_click_shows_help_and_waits(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_double_click_opens_the_ui(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    from datagate.cli import ui_cmd
+
     monkeypatch.setattr(sys, "argv", ["datagate.exe"])
     monkeypatch.setattr(_launch, "launched_by_double_click", lambda: True)
-    prompts: list[str] = []
-    monkeypatch.setattr("builtins.input", lambda p="": prompts.append(p) or "")
+    calls: list[tuple[int, bool]] = []
+    monkeypatch.setattr(ui_cmd, "start_ui", lambda port=0, open_browser=True, console=None: calls.append((port, open_browser)) or 0)
     with pytest.raises(SystemExit) as exc:
         cli_main.run()
     assert exc.value.code == 0
+    assert calls == [(0, True)]
     out = capsys.readouterr().out
-    assert "Commands" in out and "datagate.exe demo" in out
-    assert prompts and "Press Enter" in prompts[0]
+    assert "web browser" in out and "datagate.exe demo" in out

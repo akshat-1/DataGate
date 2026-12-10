@@ -57,6 +57,7 @@ from datagate.cli import code_cmds as _code_cmds  # noqa: E402,F401
 from datagate.cli import demo as _demo  # noqa: E402,F401
 from datagate.cli import doctor as _doctor  # noqa: E402,F401
 from datagate.cli import fix_cmd as _fix_cmd  # noqa: E402,F401
+from datagate.cli import ui_cmd as _ui_cmd  # noqa: E402,F401
 from datagate.cli import view_cmd as _view_cmd  # noqa: E402,F401
 
 
@@ -99,12 +100,13 @@ def run() -> None:
     if dispatch(sys.argv):  # helper subprocess of a standalone executable
         return
     if len(sys.argv) == 1 and launched_by_double_click():
-        rv = main(["--help"])
         print(DOUBLE_CLICK_HELP)
-        try:
-            input("Press Enter to close this window...")
-        except (EOFError, KeyboardInterrupt):
-            pass
+        rv = main(["ui"])  # opens the browser app; the console window stays open while it runs
+        if rv:
+            try:
+                input("Press Enter to close this window...")
+            except (EOFError, KeyboardInterrupt):
+                pass
         sys.exit(rv)
     sys.exit(main())
 

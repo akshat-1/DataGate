@@ -95,6 +95,11 @@ def _run_one(scenario: Scenario, work_root: Path, seed: int, timeout: float, kee
     return Outcome(scenario, raw, wall)
 
 
+def _out_of_memory(outcome: Outcome) -> bool:
+    error = str(outcome.raw.get("error") or "")
+    return error.startswith("crash:") and ("MemoryError" in error or "MemoryError" in str(outcome.raw.get("diagnostics")))
+
+
 def score(outcome: Outcome) -> dict[str, Any]:
     """The deterministic record of one scenario."""
     sc = outcome.scenario
@@ -172,6 +177,11 @@ def run_benchmark(out_dir: Path, *, seed: int = 0, only: Sequence[str] | None = 
             done += 1
             if progress is not None:
                 progress(done, len(scenarios), outcomes[i])  # type: ignore[arg-type]
+    # A worker that ran out of memory (parallel workers on a small machine, e.g. a Windows CI runner with a
+    # tight commit limit) says nothing about the scenario: rerun it once, alone.
+    for i, o in enumerate(outcomes):
+        if o is not None and _out_of_memory(o):
+            outcomes[i] = _run_one(o.scenario, work_root, seed, timeout, keep_work, reports_dir)
     if not keep_work:
         shutil.rmtree(work_root, ignore_errors=True)
     finished = [o for o in outcomes if o is not None]

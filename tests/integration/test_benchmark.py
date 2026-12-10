@@ -2,6 +2,7 @@
 
 import json
 import os
+import sys
 
 import pytest
 
@@ -14,7 +15,7 @@ from datagate.core.rules import RULES
 # full benchmark runs take ~30 s on Linux but several minutes on hosted macOS/Windows runners
 pytestmark = pytest.mark.timeout(900)
 
-JOBS = min(8, os.cpu_count() or 1)
+JOBS = min(4 if sys.platform == "win32" else 8, os.cpu_count() or 1)  # Windows runners have a small commit limit
 
 
 def test_scenario_catalogue_covers_the_plan():
@@ -108,3 +109,20 @@ def test_public_audit_template_fills_from_report(tmp_path, cfg_factory):
     page = render_file(tmp_path / "r.json", template, title="group demo", command="datagate audit ds")
     assert "# Public audit: group demo" in page and "`GROUP_OVERLAP`" in page
     assert "{{" not in page and "Local full scan" in page
+
+
+def test_out_of_memory_crash_is_retried_alone(tmp_path, monkeypatch):
+    from datagate.bench import runner
+
+    calls: list[str] = []
+
+    def fake_run_one(sc, work_root, seed, timeout, keep_work, reports_dir):
+        calls.append(sc.name)
+        if calls.count(sc.name) == 1:
+            return Outcome(sc, {"found": {}, "error": "crash:MemoryError", "diagnostics": "MemoryError"}, 1.0)
+        return Outcome(sc, {"found": {r: "HIGH" for r in sc.expected}, "error": None}, 1.0)
+
+    monkeypatch.setattr(runner, "_run_one", fake_run_one)
+    card = run_benchmark(tmp_path, only=["corrupt_jpeg"], jobs=2)
+    assert calls == ["corrupt_jpeg", "corrupt_jpeg"]
+    assert card["summary"]["passed"] == 1

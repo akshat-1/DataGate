@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="datagate-token" content="__TOKEN__">
+<title>DataGate</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Cpath d=%22M8 1l7 7-7 7-7-7z%22 fill=%22%233056d3%22/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/ui.css?token=__TOKEN__">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="logo">◆</span> DataGate <span class="ver" id="version"></span></div>
+  <div class="tagline">Catch dataset and training-pipeline bugs before you train</div>
+</header>
+
+<div class="layout">
+  <aside class="side">
+    <section class="card" id="new-run">
+      <h2>New audit</h2>
+      <div class="seg" role="tablist">
+        <button type="button" class="seg-btn active" data-src="folder" role="tab">📁 Folder / file</button>
+        <button type="button" class="seg-btn" data-src="link" role="tab">🔗 Link</button>
+        <button type="button" class="seg-btn" data-src="code" role="tab">🐍 Code only</button>
+      </div>
+
+      <div class="src-pane" data-pane="folder">
+        <label class="lbl" for="folder-input">Dataset folder or file</label>
+        <div class="row">
+          <input id="folder-input" type="text" placeholder="/path/to/dataset" autocomplete="off" spellcheck="false">
+          <button type="button" class="btn" data-browse="folder-input">Browse…</button>
+        </div>
+        <p class="help">Image class folders, CSV / TSV / JSONL / Parquet files, Hugging Face Arrow folders, ZIP / TAR archives.</p>
+      </div>
+
+      <div class="src-pane hidden" data-pane="link">
+        <label class="lbl" for="link-input">Dataset link</label>
+        <input id="link-input" type="text" placeholder="https://huggingface.co/datasets/org/name" autocomplete="off" spellcheck="false">
+        <div class="chips">
+          <button type="button" class="chip" data-example="hf://datasets/org/name">Hugging Face</button>
+          <button type="button" class="chip" data-example="https://www.kaggle.com/datasets/owner/slug">Kaggle</button>
+          <button type="button" class="chip" data-example="https://drive.google.com/drive/folders/ID">Google Drive</button>
+          <button type="button" class="chip" data-example="https://example.com/data.csv">HTTP file</button>
+          <button type="button" class="chip" data-example="s3://bucket/prefix/">S3 / GCS / Azure</button>
+        </div>
+        <p class="help">Remote data is streamed and sampled within a download budget; nothing is stored. Private sources use the usual credentials (HF_TOKEN, ~/.kaggle/kaggle.json, cloud SDK login).</p>
+      </div>
+
+      <div class="src-pane hidden" data-pane="code">
+        <label class="lbl" for="code-only-input">Training code (folder or .py file)</label>
+        <div class="row">
+          <input id="code-only-input" type="text" placeholder="/path/to/repo" autocomplete="off" spellcheck="false">
+          <button type="button" class="btn" data-browse="code-only-input">Browse…</button>
+        </div>
+        <p class="help">Static check only: finds leakage and train/eval pipeline bugs without running your code.</p>
+      </div>
+
+      <div id="detect" class="detect hidden"></div>
+
+      <details class="more" id="more-data">
+        <summary>Options</summary>
+        <div class="opt-grid">
+          <label>Check depth
+            <select id="preset">
+              <option value="quick">Quick</option>
+              <option value="standard" selected>Standard</option>
+              <option value="strict">Strict</option>
+            </select>
+          </label>
+          <label class="data-only">Splits to audit
+            <input id="splits" type="text" placeholder="all (e.g. train,test)">
+          </label>
+          <label class="data-only code-opt">Also check training code
+            <span class="row"><input id="code-input" type="text" placeholder="optional folder" spellcheck="false">
+            <button type="button" class="btn sm" data-browse="code-input">…</button></span>
+          </label>
+          <label class="link-only">Remote mode
+            <select id="remote-mode">
+              <option value="bounded" selected>Sample (bounded)</option>
+              <option value="full-stream">Full stream</option>
+              <option value="inspect-only">Inspect only (no samples)</option>
+            </select>
+          </label>
+          <label class="link-only">Max samples
+            <input id="max-samples" type="number" min="1" placeholder="20000">
+          </label>
+          <label class="link-only">Max download (MB)
+            <input id="max-mb" type="number" min="1" placeholder="500">
+          </label>
+          <label class="link-only check"><input id="anon" type="checkbox"> Public bucket (no credentials)</label>
+          <label class="data-only">Label column <input id="label-column" type="text" placeholder="auto"></label>
+          <label class="data-only">Text column <input id="text-column" type="text" placeholder="auto"></label>
+          <label class="data-only">Group column <input id="group-column" type="text" placeholder="auto"></label>
+          <label class="data-only">Time column <input id="time-column" type="text" placeholder="auto"></label>
+          <label class="data-only check"><input id="semantic" type="checkbox"> Semantic checks (needs datagate[semantic])</label>
+          <label class="code-only-opt hidden">Target column(s)
+            <input id="target-columns" type="text" placeholder="e.g. label">
+          </label>
+        </div>
+      </details>
+
+      <button type="button" class="btn primary run" id="run-btn">Run audit</button>
+      <div id="form-error" class="form-error hidden" role="alert"></div>
+    </section>
+
+    <section class="card" id="history-card">
+      <h2>Recent runs</h2>
+      <ul id="history" class="history"><li class="empty">No runs yet.</li></ul>
+    </section>
+  </aside>
+
+  <main class="main" id="main">
+    <section id="welcome" class="welcome">
+      <h1>Audit a dataset in three steps</h1>
+      <ol class="steps">
+        <li><b>Choose a source:</b> a folder on this computer, a link (Hugging Face, Kaggle, Google Drive, web, cloud bucket), or just your training code.</li>
+        <li><b>Run the audit:</b> DataGate checks integrity, duplicates and leakage between splits, label balance, shortcuts, and train/eval pipeline bugs. It runs on your CPU and never modifies your data.</li>
+        <li><b>Read the results:</b> every problem comes with what it means, examples, and how to fix it. Download an HTML, JSON or SARIF report to share.</li>
+      </ol>
+    </section>
+
+    <section id="running" class="running hidden">
+      <div class="spinner" aria-hidden="true"></div>
+      <h2 id="running-title">Running…</h2>
+      <p class="muted"><span id="running-elapsed">0</span> s elapsed. Large or remote datasets can take a few minutes.</p>
+    </section>
+
+    <section id="failed" class="failed hidden">
+      <h2>The audit could not run</h2>
+      <p id="failed-msg"></p>
+      <p id="failed-hint" class="muted"></p>
+    </section>
+
+    <section id="results" class="hidden">
+      <div class="res-head">
+        <div>
+          <h1 id="res-title"></h1>
+          <div class="res-sub"><span id="res-target" class="mono"></span></div>
+        </div>
+        <div class="downloads">
+          <span class="muted">Download report:</span>
+          <a class="btn sm" id="dl-html" href="#">HTML</a>
+          <a class="btn sm" id="dl-json" href="#">JSON</a>
+          <a class="btn sm" id="dl-sarif" href="#">SARIF</a>
+        </div>
+      </div>
+
+      <div id="verdict" class="verdict"></div>
+
+      <div class="tiles" id="tiles"></div>
+
+      <div class="grid2">
+        <section class="card" id="dataset-card">
+          <h3>What was scanned</h3>
+          <div id="dataset-info"></div>
+        </section>
+        <section class="card" id="labels-card">
+          <h3>Label distribution</h3>
+          <div id="labels"></div>
+        </section>
+      </div>
+
+      <section class="card">
+        <div class="findings-head">
+          <h3>Findings</h3>
+          <div class="filters">
+            <input id="f-search" type="search" placeholder="Search findings…">
+            <select id="f-category"><option value="">All categories</option></select>
+            <label class="check"><input type="checkbox" id="f-info"> Show info</label>
+          </div>
+        </div>
+        <div id="findings"></div>
+      </section>
+
+      <details class="card notes" id="notes-card">
+        <summary>How DataGate read this dataset</summary>
+        <ul id="notes"></ul>
+      </details>
+    </section>
+  </main>
+</div>
+
+<div id="browser" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="browser-title">
+  <div class="modal-box">
+    <div class="modal-head">
+      <h3 id="browser-title">Choose a folder</h3>
+      <button type="button" class="btn sm" id="browser-close" aria-label="Close">✕</button>
+    </div>
+    <div class="row">
+      <button type="button" class="btn sm" id="browser-up" title="Parent folder">↑ Up</button>
+      <button type="button" class="btn sm" id="browser-home">Home</button>
+      <select id="browser-roots" class="hidden"></select>
+      <input id="browser-path" type="text" spellcheck="false">
+      <button type="button" class="btn sm" id="browser-go">Go</button>
+    </div>
+    <label class="check small"><input type="checkbox" id="browser-hidden"> Show hidden</label>
+    <ul id="browser-list" class="blist"></ul>
+    <div id="browser-error" class="form-error hidden"></div>
+    <div class="modal-foot">
+      <span class="muted small">Double-click a folder to open it; click a file to select it.</span>
+      <button type="button" class="btn primary" id="browser-select">Use this folder</button>
+    </div>
+  </div>
+</div>
+
+<script src="/static/ui.js?token=__TOKEN__"></script>
+</body>
+</html>

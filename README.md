@@ -32,6 +32,7 @@ transforms and DataLoaders. The output is a terminal summary plus HTML, JSON and
 - [Installation](#installation)
 - [Quick start](#quick-start)
 - [Usage](#usage)
+  - [Desktop app (browser UI)](#desktop-app-browser-ui)
   - [Auditing datasets](#auditing-datasets)
   - [Remote datasets](#remote-datasets)
   - [Training code and DataLoaders](#training-code-and-dataloaders)
@@ -125,8 +126,8 @@ On Intel Macs, use the wheel.
 .\datagate.exe demo
 ```
 
-DataGate is a command-line program, so run it from PowerShell or Command Prompt; double-clicking it only
-shows the help. If SmartScreen warns about an unrecognized app, choose **More info → Run anyway** (the binary
+Double-clicking `datagate.exe` opens the DataGate app in your web browser (keep the console window open
+while you use it). Every command also works from PowerShell or Command Prompt. If SmartScreen warns about an unrecognized app, choose **More info → Run anyway** (the binary
 is not code-signed). To run `datagate` from any folder, move `datagate.exe` to a folder such as
 `C:\Tools\datagate`, run `setx PATH "$env:PATH;C:\Tools\datagate"`, and open a new terminal.
 </details>
@@ -180,6 +181,10 @@ datagate demo --check    # audits bundled datasets with seeded bugs; exits non-z
 
 ## Quick start
 
+Prefer clicking to typing? Run `datagate ui` (or double-click `datagate.exe` on Windows). It opens a local
+browser app where you pick a folder, paste a link or choose your training code, and read the results.
+See [Desktop app](#desktop-app-browser-ui).
+
 ```bash
 # 1. See it work on bundled example datasets (about 10 seconds; writes reports to the current folder)
 datagate demo
@@ -204,6 +209,7 @@ Run `datagate <command> --help` for every option of a command.
 
 | Command | Purpose |
 |---|---|
+| `ui` | Browser app: pick a folder, paste a link or choose code, run the audit and read the results |
 | `audit` | Audit a dataset (local path or remote link), optionally with code linting and a DataLoader probe |
 | `check-code` | Statically lint ML training code; never executes it |
 | `probe` | Run your DataLoaders for a few batches in a subprocess and check them; `--profile` finds bottlenecks |
@@ -214,6 +220,27 @@ Run `datagate <command> --help` for every option of a command.
 | `benchmark` | Score DataGate on 50 seeded scenarios and clean controls, offline |
 | `demo` | Audit bundled synthetic datasets and a buggy demo repo |
 | `doctor` | Check the installation, optional extras and environment |
+
+### Desktop app (browser UI)
+
+```bash
+datagate ui                 # opens http://127.0.0.1:<port>/?token=… in your default browser
+datagate ui --no-browser    # print the link instead (e.g. over SSH with port forwarding)
+```
+
+- **Choose a source.** *Folder / file* has a built-in folder browser. *Link* accepts Hugging Face, Kaggle,
+  Google Drive, HTTP(S) and S3 / GCS / Azure URLs and shows what it detected as you type. *Code only* runs the
+  static training-code check.
+- **Options.** Check depth (quick / standard / strict), splits, an optional code folder to check alongside the
+  data, remote sampling limits, and column overrides.
+- **Results.** A plain-language verdict, severity counts, what was scanned, label-distribution bars per split,
+  and findings grouped by severity. Each finding explains what it means and shows examples, code locations
+  and how to fix it. Search and filter by category.
+- **Reports.** Download the same results as HTML, JSON or SARIF. Recent runs stay in the sidebar for the
+  session.
+
+The app listens on 127.0.0.1 only and needs the random token in its link. It never modifies your data; the
+folder browser lists names and sizes only.
 
 ### Auditing datasets
 

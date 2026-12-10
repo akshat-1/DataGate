@@ -59,12 +59,11 @@ def launched_by_double_click() -> bool:
 
 
 DOUBLE_CLICK_HELP = """
-DataGate is a command-line tool, so double-clicking it only shows the help above.
-To use it, open PowerShell or Command Prompt in this folder and run, for example:
+Starting the DataGate app in your web browser...
+Keep this window open while you use it; close it to quit.
 
-    .\\datagate.exe demo                 # try it on bundled datasets with seeded bugs
+DataGate is also a command-line tool. In PowerShell or Command Prompt in this folder, try:
+    .\\datagate.exe demo                 # bundled datasets with seeded bugs
     .\\datagate.exe audit C:\\path\\to\\dataset --out report.html
     .\\datagate.exe --help               # all commands
-
-(Tip: in File Explorer, type "powershell" in the address bar of this folder and press Enter.)
 """
