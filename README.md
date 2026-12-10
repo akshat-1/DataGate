@@ -20,15 +20,15 @@ silent data and pipeline problems before you spend GPU hours on a training run.
 [latest release](https://github.com/akshat-1/DataGate/releases/latest), or install from source:
 
 ```bash
-uv tool install datagate-0.1.1-py3-none-any.whl   # or: pipx install ...; from a checkout: uv tool install .
+uv tool install datagate-0.1.2-py3-none-any.whl   # or: pipx install ...; from a checkout: uv tool install .
 datagate doctor          # check the environment and optional extras
 datagate demo --check    # audit bundled synthetic datasets and a buggy demo repo with seeded bugs (<10 s)
 ```
 
 **Without Python:** the release also has a standalone `datagate` executable for Linux (x86-64, arm64), macOS
 (Apple silicon) and Windows (x86-64). Unpack it and run it, for example
-`tar -xzf datagate-0.1.1-linux-x86_64.tar.gz && ./datagate-0.1.1-linux-x86_64/datagate demo --check`.
-Every audit, report, `fix`, `ci-diff`, `view` and `benchmark` feature works from it. Two limits:
+`tar -xzf datagate-0.1.2-linux-x86_64.tar.gz && ./datagate-0.1.2-linux-x86_64/datagate demo --check`.
+It is a command-line program: run it from a terminal (on Windows, PowerShell: `.\datagate.exe demo`). Double-clicking it only shows the help. Every audit, report, `fix`, `ci-diff`, `view` and `benchmark` feature works from it. Two limits:
 `probe` can only import what the executable bundles (numpy, pyarrow, Pillow), so to probe torch loaders,
 install the wheel into your training environment; the `semantic` and `cloud` extras need the wheel as well.
 The macOS executable is not notarized: after downloading, run

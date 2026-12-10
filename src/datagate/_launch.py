@@ -38,3 +38,33 @@ def dispatch(argv: list[str]) -> bool:
 FROZEN_IMPORT_HINT = ("The standalone datagate executable can only import the packages it bundles (numpy, "
                       "pyarrow, Pillow...). To probe loaders that need torch or your own dependencies, install "
                       "DataGate with pip into your training environment.")
+
+
+def launched_by_double_click() -> bool:
+    """True when a Windows standalone executable was started from Explorer instead of a terminal.
+
+    A double-clicked console program gets a new console shared only with its own processes (the
+    PyInstaller bootloader and the Python child), so its window closes as soon as it exits.
+    """
+    if sys.platform != "win32" or not is_frozen():
+        return False
+    try:
+        import ctypes
+
+        buf = (ctypes.c_uint32 * 16)()
+        count = int(ctypes.windll.kernel32.GetConsoleProcessList(buf, 16))  # type: ignore[attr-defined,unused-ignore]
+    except Exception:
+        return False
+    return 0 < count <= 2
+
+
+DOUBLE_CLICK_HELP = """
+DataGate is a command-line tool, so double-clicking it only shows the help above.
+To use it, open PowerShell or Command Prompt in this folder and run, for example:
+
+    .\\datagate.exe demo                 # try it on bundled datasets with seeded bugs
+    .\\datagate.exe audit C:\\path\\to\\dataset --out report.html
+    .\\datagate.exe --help               # all commands
+
+(Tip: in File Explorer, type "powershell" in the address bar of this folder and press Enter.)
+"""
