@@ -53,7 +53,11 @@ def full_run(tmp_path_factory):
 def test_full_benchmark_passes_offline(full_run):
     code, out, card = full_run
     s = card["summary"]
-    assert code == 0, s["failed"]
+    failed = [{k: r.get(k) for k in ("name", "error", "missed", "unexpected", "found")}
+              for r in card.get("scenarios", card.get("records", [])) if not r.get("passed")]
+    diag = {n: (card["perf"]["scenarios"].get(n, {}).get("wall_seconds"), card.get("diagnostics", {}).get(n))
+            for n in s["failed"]}
+    assert code == 0, (failed, diag)
     assert s["passed"] == s["scenarios"] == len(SCENARIOS)
     assert s["recall"] == 1.0 and s["benign_false_positive_rate"] == 0.0
     assert set(s["recall_by_rule"]) >= {"CORRUPT_IMAGE", "NEAR_DUP_IMAGE_CROSS_SPLIT", "error:GatedRepo",

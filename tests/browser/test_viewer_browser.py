@@ -253,10 +253,13 @@ def test_viewer_browser_walkthrough(tmp_path):
     try:
         port_file = profile / "DevToolsActivePort"
         deadline = time.time() + 30
-        while not port_file.exists() and time.time() < deadline:
-            time.sleep(0.1)
-        assert port_file.exists(), "Chrome did not start"
-        port = int(port_file.read_text().split()[0])
+        port = None
+        while port is None and time.time() < deadline:
+            try:  # Windows: Chrome holds the file locked (or half-written) for a moment after creating it
+                port = int(port_file.read_text().split()[0])
+            except (OSError, ValueError, IndexError):
+                time.sleep(0.1)
+        assert port is not None, "Chrome did not start"
         shots = Path(os.environ.get("DATAGATE_BROWSER_SHOTS") or tmp_path)  # set to keep screenshots
         shots.mkdir(parents=True, exist_ok=True)
         out = asyncio.run(_walkthrough(url, port, shots))
