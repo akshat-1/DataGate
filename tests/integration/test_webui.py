@@ -79,7 +79,7 @@ def test_token_and_host_guards(ui):
 def test_browse_lists_names_only(tmp_path):
     (tmp_path / "train").mkdir()
     (tmp_path / ".hidden").mkdir()
-    (tmp_path / "a.csv").write_text("x\n1\n")
+    (tmp_path / "a.csv").write_bytes(b"x\n1\n")
     out = browse(str(tmp_path))
     assert [d["name"] for d in out["dirs"]] == [".hidden", "train"]
     assert out["files"] == [{"name": "a.csv", "size": 4, "hidden": False}]

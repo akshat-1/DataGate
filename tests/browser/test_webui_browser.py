@@ -10,6 +10,7 @@ import base64
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -26,7 +27,9 @@ websockets = pytest.importorskip("websockets")
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(240),
               pytest.mark.skipif(CHROME is None, reason="no Chrome/Chromium binary (set DATAGATE_CHROME)")]
 
-XSS_DIR = '<img src=x onerror="window.__xss=1">'
+# hostile folder name shown by the folder browser; Windows forbids < > " in names, so use what it allows
+XSS_DIR = ("x' onmouseover='window.__xss=1' &amp; {{x}}" if sys.platform == "win32"
+           else '<img src=x onerror="window.__xss=1">')
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "code"
 
 
@@ -42,7 +45,7 @@ def _dataset(root: Path) -> Path:
                 Image.fromarray(arr).resize((48, 48), Image.NEAREST).save(d / f"{cls}{i}.png")
     (ds / "test" / "cat" / "leak.png").write_bytes((ds / "train" / "cat" / "cat3.png").read_bytes())
     (ds / "train" / "dog" / "broken.png").write_bytes(b"\x89PNG\r\n\x1a\nnot really")
-    (root / XSS_DIR.replace("/", "_")).mkdir()  # hostile folder name shown by the folder browser
+    (root / XSS_DIR.replace("/", "_")).mkdir()
     return ds
 
 
@@ -163,7 +166,7 @@ def test_webui_browser_walkthrough(tmp_path):
         state.pool.shutdown(wait=True)
 
     assert out["welcome"]
-    assert any("onerror" in name for name in out["listed"]) and not out["xss"]
+    assert any(XSS_DIR.replace("/", "_") in name for name in out["listed"]) and not out["xss"]
     assert set(out["children"]) == {"test", "train"}
     assert out["picked"] == str(ds) and "Local folder" in out["detect"]
     assert "serious" in out["verdict"]

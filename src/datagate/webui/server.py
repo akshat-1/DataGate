@@ -447,6 +447,17 @@ class Handler(BaseHTTPRequestHandler):
         self.do_GET()
 
     def do_POST(self) -> None:
+        # Read the body before any rejection: answering while the client is still sending makes Windows
+        # reset the connection, and the client never sees the error.
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = -1
+        if length < 0 or length > MAX_BODY:
+            self.close_connection = True
+            self._error(413, "body too large")
+            return
+        raw = self.rfile.read(length) if length else b""
         g = self._guard(header_only=True)
         if g is None:
             return
@@ -458,14 +469,7 @@ class Handler(BaseHTTPRequestHandler):
             self._error(415, "expected application/json")
             return
         try:
-            length = int(self.headers.get("Content-Length") or 0)
-        except ValueError:
-            length = -1
-        if length < 0 or length > MAX_BODY:
-            self._error(413, "body too large")
-            return
-        try:
-            body = json.loads(self.rfile.read(length) or b"{}")
+            body = json.loads(raw or b"{}")
             if not isinstance(body, dict):
                 raise ValueError("expected a JSON object")
             job = self.state.submit(body)
