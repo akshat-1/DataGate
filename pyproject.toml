@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "datagate"
-version = "0.1.0"
+version = "0.1.1"
 description = "Local-first, zero-GPU pre-flight auditor for ML datasets, remote dataset links and DataLoader pipelines."
 readme = "README.md"
 license = "MIT"
