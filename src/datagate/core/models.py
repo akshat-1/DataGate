@@ -197,6 +197,7 @@ class AuditReport(BaseModel):
     findings: list[Finding] = Field(default_factory=list)
     counts_by_severity: dict[str, int] = Field(default_factory=dict)
     exit_code: int = 0
+    code_files_scanned: int | None = None  # Python files the static linter parsed (None: linter not run)
     perf: dict[str, float] = Field(default_factory=dict)
 
     def worst_severity(self) -> Severity | None:

@@ -33,7 +33,8 @@ def discover(path: Path) -> list[Path]:
         return [path] if path.suffix == ".py" else []
     out: list[Path] = []
     for dirpath, dirnames, filenames in os.walk(path):
-        dirnames[:] = sorted(d for d in dirnames if d not in EXCLUDED_DIRS and not d.endswith(".egg-info"))
+        dirnames[:] = sorted(d for d in dirnames if d not in EXCLUDED_DIRS and not d.endswith(".egg-info")
+                             and not (Path(dirpath) / d / "pyvenv.cfg").exists())  # any virtualenv
         for f in sorted(filenames):
             p = Path(dirpath) / f
             if f.endswith(".py"):
@@ -95,10 +96,12 @@ def analyze_code(paths: list[str], *, target_columns: list[str] | None = None,
         classes.pop(name, None)
 
     findings: list[Finding] = []
+    cross_file = R.norm_drift_cross_file(result.facts)
     for facts in result.facts:
         hits: list[R.Hit] = []
         hits += R.random_aug_in_eval(facts)
         hits += R.norm_drift(facts)
+        hits += cross_file.get(facts.path, [])
         hits += R.shuffle_rules(facts)
         hits += R.worker_seeding(facts, classes)
         hits += R.fit_before_split(facts)

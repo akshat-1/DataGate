@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
@@ -90,9 +90,62 @@ def label_from_path(path: str) -> str | None:
     if str(parent) in ("", "."):
         return None
     name = parent.name
-    if name.lower() in SPLIT_TOKENS or name.lower() in GENERIC_DIRS:
+    if _names_split(name) or name.lower() in GENERIC_DIRS:  # a folder that names the split is not a class
         return None
     return name
+
+
+def _names_split(seg: str) -> bool:
+    low = seg.lower()
+    return low in SPLIT_TOKENS or any(t in SPLIT_TOKENS for t in _TOKEN_SPLIT.split(low))
+
+
+CLASS_LAYOUT_MIN_SHARE = 0.8
+
+
+def folder_labels(paths: list[str], prefixes: dict[str, str] | None = None) -> tuple[dict[str, str | None], str | None]:
+    """Class labels from `[<split dir>/]<class>/<file>` layouts, or none at all with the reason.
+
+    The anchor is the deepest directory that names the split (or a configured split prefix, or the
+    directories every file shares). A folder that names the split is never also the class. If most
+    files do not sit exactly one folder below their anchor (plots scattered through a code repo,
+    say), the folder names are not classes and no labels are inferred.
+    """
+    prefixes = prefixes or {}
+    split_dirs: list[tuple[str, ...]] = [PurePosixPath(p).parts[:-1] for p in paths]
+    common: tuple[str, ...] = ()
+    if split_dirs:
+        first = split_dirs[0]
+        n = min(len(d) for d in split_dirs)
+        k = 0
+        while k < n and all(d[k] == first[k] for d in split_dirs):
+            k += 1
+        common = first[:k]
+    labels: dict[str, str | None] = {}
+    nested = one_level = 0
+    for path, dirs in zip(paths, split_dirs, strict=True):
+        if path in prefixes:
+            start = len(PurePosixPath(prefixes[path]).parts) if prefixes[path] else 0
+        else:
+            start = len(common)
+            for i in range(len(dirs) - 1, len(common) - 1, -1):
+                if _names_split(dirs[i]):
+                    start = i + 1
+                    break
+        rest = dirs[start:]
+        if rest:
+            nested += 1
+            if len(rest) == 1:
+                one_level += 1
+        labels[path] = label_from_path(path) if len(rest) == 1 else None
+    if nested and one_level / nested < CLASS_LAYOUT_MIN_SHARE:
+        return dict.fromkeys(paths), (f"no class labels inferred: only {one_level} of {nested} files in "
+                                      f"sub-folders sit in a <class>/<file> layout (pass --manifest for labels)")
+    named = [v for v in labels.values() if v]
+    if named and (len(set(named)) < 2 or len(named) < 0.5 * len(paths)):
+        return dict.fromkeys(paths), (f"no class labels inferred: folder names give {len(set(named))} class(es) "
+                                      f"for {len(named)} of {len(paths)} files (pass --manifest for labels)")
+    return labels, None
 
 
 def order_splits(splits: list[str]) -> list[str]:
@@ -137,15 +190,28 @@ class DatasetPlan:
 
 
 def plan_layout(entries: list[Entry], ds: DatasetConfig, default_split: str = "train") -> DatasetPlan:
+    plan = _plan_layout(entries, ds, default_split)
+    unsupported = Counter(PurePosixPath(e.path).suffix.lower() or "(no extension)"
+                          for e in entries if e.status == "ok" and not file_format(e.path))
+    if unsupported:
+        plan.inferences.append("skipped files in formats DataGate does not read: "
+                               + ", ".join(f"{ext} ({n})" for ext, n in unsupported.most_common(5))
+                               + (", ..." if len(unsupported) > 5 else ""))
+    return plan
+
+
+def _plan_layout(entries: list[Entry], ds: DatasetConfig, default_split: str = "train") -> DatasetPlan:
     problems = [e for e in entries if e.status != "ok"]
     ok = [e for e in entries if e.status == "ok"]
     forced: dict[str, str] = {}
+    forced_prefix: dict[str, str] = {}
     if ds.splits:
         for split, prefix in ds.splits.items():
             pref = prefix.strip("/").replace("\\", "/")
             for e in ok:
                 if e.path == pref or e.path.startswith(pref + "/"):
                     forced[e.path] = split
+                    forced_prefix[e.path] = pref if e.path != pref else str(PurePosixPath(pref).parent).strip(".")
         ok = [e for e in ok if e.path in forced]
         if not ok:
             raise DatasetLayoutError("none of the configured dataset.splits paths matched any file",
@@ -180,11 +246,14 @@ def plan_layout(entries: list[Entry], ds: DatasetConfig, default_split: str = "t
 
     if images and len(images) >= len(tabular):
         plan = DatasetPlan(kind="image", problem_entries=problems)
+        labels, why = folder_labels([e.path for e in images], forced_prefix)
         for e in images:
-            plan.sample_tasks.append(SampleFileTask(e.path, split_of(e.path) or default_split, label_from_path(e.path),
+            plan.sample_tasks.append(SampleFileTask(e.path, split_of(e.path) or default_split, labels[e.path],
                                                     e.size, "image"))
         n_labels = len({t.label for t in plan.sample_tasks if t.label})
         plan.inferences.append(f"layout: image folder, {len(images)} images, {n_labels} class folders")
+        if why:
+            plan.inferences.append(why)
         if tabular:
             plan.inferences.append(f"ignored {len(tabular)} tabular file(s) next to images "
                                    "(pass --manifest to use one as labels)")
@@ -210,10 +279,13 @@ def plan_layout(entries: list[Entry], ds: DatasetConfig, default_split: str = "t
 
     if texts:
         plan = DatasetPlan(kind="text_files", problem_entries=problems)
+        labels, why = folder_labels([e.path for e in texts], forced_prefix)
         for e in texts:
-            plan.sample_tasks.append(SampleFileTask(e.path, split_of(e.path) or default_split, label_from_path(e.path),
+            plan.sample_tasks.append(SampleFileTask(e.path, split_of(e.path) or default_split, labels[e.path],
                                                     e.size, "text"))
         plan.inferences.append(f"layout: text-file folder, {len(texts)} files")
+        if why:
+            plan.inferences.append(why)
         _note_splits(plan, [t.split for t in plan.sample_tasks], forced)
         return _drop_zero(plan)
 

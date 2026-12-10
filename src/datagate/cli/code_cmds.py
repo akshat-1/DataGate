@@ -47,7 +47,8 @@ def check_code(
     findings, analysis = run_code_checks(cfg, paths, None)
     if analysis is not None and not analysis.files:
         raise UsageError(f"no Python files found under {', '.join(paths)}")
-    report = code_only_report(", ".join(paths), findings, cfg, started)
+    report = code_only_report(", ".join(paths), findings, cfg, started,
+                              code_files=len(analysis.files) if analysis is not None else None)
     return _finish(report, out, fmt, list(cfg.raw.report.formats), quiet, verbose)
 
 
@@ -108,5 +109,6 @@ def probe_cmd(
                            timeout=max(timeout, 60.0) * (1 + len(sweep)), allow_gpu=allow_gpu, step_ms=step_ms,
                            sweep=sweep)
         findings += prof.findings
-    report = code_only_report(target, correlate(findings, analysis), cfg, started)
+    report = code_only_report(target, correlate(findings, analysis), cfg, started,
+                              code_files=len(analysis.files) if analysis is not None else None)
     return _finish(report, out, fmt, list(cfg.raw.report.formats), quiet, verbose)

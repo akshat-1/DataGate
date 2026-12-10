@@ -94,9 +94,16 @@ def render(report: AuditReport, console: Console | None = None, *, verbose: bool
     counts = ", ".join(f"{v} {k.lower()}" for k, v in report.counts_by_severity.items() if v)
     status = "FAIL" if report.exit_code else "PASS"
     style = "bold red" if report.exit_code else "bold green"
+    if report.coverage_badge.value == "Code Only":
+        n = report.code_files_scanned
+        scanned = f"{n} Python file(s) checked" if n is not None else "loaders probed"
+    else:
+        scanned = f"{report.dataset.total_samples} samples"
+        if report.code_files_scanned is not None:
+            scanned += f" + {report.code_files_scanned} Python file(s)"
     console.print(Text(f"\n{status}", style=style) + Text(
         f"  {len(report.findings)} finding(s){' (' + counts + ')' if counts else ''}; "
-        f"fail-on {report.fail_on.value}; {report.dataset.total_samples} samples in "
+        f"fail-on {report.fail_on.value}; {scanned} in "
         f"{report.perf.get('total_seconds', 0):.2f}s"))
 
 

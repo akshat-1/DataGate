@@ -71,3 +71,46 @@ def test_role_inference():
 def test_explicit_missing_column_errors():
     with pytest.raises(DatasetLayoutError):
         infer_roles(pa.table({"a": [1]}), DatasetConfig(label_column="nope"))
+
+
+def test_folder_labels_class_layouts() -> None:
+    from datagate.connectors.layout import folder_labels
+
+    labels, why = folder_labels(["train/cat/1.png", "train/dog/2.png", "val/cat/3.png"])
+    assert why is None and labels == {"train/cat/1.png": "cat", "train/dog/2.png": "dog", "val/cat/3.png": "cat"}
+    labels, why = folder_labels(["data/images/cat/1.png", "data/images/dog/2.png"])  # dataset under a parent dir
+    assert why is None and set(labels.values()) == {"cat", "dog"}
+
+
+def test_folder_labels_split_dir_is_never_the_class() -> None:
+    from datagate.connectors.layout import folder_labels, label_from_path
+
+    assert label_from_path("eval_results_epoch100/plot.png") is None
+    labels, _ = folder_labels(["train/cat/1.png", "train/dog/2.png", "eval_results/3.png"])
+    assert labels["eval_results/3.png"] is None
+
+
+def test_folder_labels_scattered_repo_images_get_no_labels() -> None:
+    from datagate.connectors.layout import folder_labels
+
+    paths = [f"runs/exp{i}/inference_ep{i}/frame{j}.png" for i in range(3) for j in range(5)]
+    paths += ["runs/summary.png", "docs/img/arch.png"]
+    labels, why = folder_labels(paths)
+    assert all(v is None for v in labels.values())
+    assert why is not None and "no class labels inferred" in why
+
+
+def test_folder_labels_need_two_classes_covering_half_the_files() -> None:
+    from datagate.connectors.layout import folder_labels
+
+    paths = [f"docs/img/shot{i}.png" for i in range(12)] + ["docs/media/demo.gif"]
+    labels, why = folder_labels(paths)
+    assert all(v is None for v in labels.values()) and why is not None
+    # an unlabeled test folder next to labeled train classes is still a class layout
+    labels, why = folder_labels(["train/cat/1.png", "train/dog/2.png", "train/cat/3.png", "test/4.png"])
+    assert why is None and labels["train/cat/1.png"] == "cat" and labels["test/4.png"] is None
+
+
+def test_plan_reports_skipped_formats() -> None:
+    plan = plan_layout([Entry("train/a.csv", 10), Entry("scen/0.xml", 5), Entry("scen/1.xml", 5)], DatasetConfig())
+    assert any("skipped files" in n and ".xml (2)" in n for n in plan.inferences)

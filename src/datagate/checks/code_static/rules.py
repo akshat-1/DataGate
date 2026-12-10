@@ -165,12 +165,42 @@ def random_aug_in_eval(facts: ModuleFacts) -> Iterator[Hit]:
                       f"{p.label}:{t.name}", {"pipeline": p.label, "transform": t.name, "library": t.lib})
 
 
-def norm_drift(facts: ModuleFacts) -> Iterator[Hit]:
-    def full(p: Pipeline) -> bool:  # augmentation-only sub-pipelines are not compared
-        return any(t.name in PREPROCESSING for t in p.transforms)
+def _full(p: Pipeline) -> bool:  # augmentation-only sub-pipelines are not compared
+    return any(t.name in PREPROCESSING for t in p.transforms)
 
-    trains = [p for p in facts.pipelines if p.role == Role.TRAIN and full(p)]
-    evals = [p for p in facts.pipelines if p.role == Role.EVAL and full(p)]
+
+def _pipeline_diffs(tr: Pipeline, tc: dict[str, Any], ev: Pipeline, ec: dict[str, Any]) -> list[str]:
+    diffs: list[str] = []
+    has_t, norm_t = normalize_params(tr, tc)
+    has_e, norm_e = normalize_params(ev, ec)
+    if has_t != has_e:
+        diffs.append(f"Normalize only in the {'training' if has_t else 'evaluation'} pipeline")
+    elif norm_t and norm_e and not (_close(norm_t[0], norm_e[0]) and _close(norm_t[1], norm_e[1])):
+        diffs.append(f"Normalize mean/std differ: train {list(norm_t[0])}/{list(norm_t[1])} vs "
+                     f"eval {list(norm_e[0])}/{list(norm_e[1])}")
+    st, se = final_size(tr, tc), final_size(ev, ec)
+    if st and se and st != se:
+        diffs.append(f"final input size differs: train {st[0]}x{st[1]} vs eval {se[0]}x{se[1]}")
+    if tr.lib == ev.lib == "torchvision" and scales_to_unit(tr) != scales_to_unit(ev):
+        diffs.append(f"[0,1] scaling (ToTensor/ToDtype(scale=True)) only in the "
+                     f"{'training' if scales_to_unit(tr) else 'evaluation'} pipeline")
+    return diffs
+
+
+def _drift_hit(tr: Pipeline, ev: Pipeline, diffs: list[str], train_file: str | None = None) -> Hit:
+    where = f"{train_file}:{tr.line}" if train_file else f"line {tr.line}"
+    details: dict[str, Any] = {"train_pipeline": tr.label, "train_line": tr.line, "eval_pipeline": ev.label,
+                               "differences": diffs}
+    if train_file:
+        details["train_file"] = train_file
+    return Hit("TRAIN_EVAL_NORM_DRIFT", ev.line, ev.col,
+               f"evaluation pipeline '{ev.label}' does not match training pipeline '{tr.label}' "
+               f"({where}): " + "; ".join(diffs), f"{tr.label}~{ev.label}", details)
+
+
+def norm_drift(facts: ModuleFacts) -> Iterator[Hit]:
+    trains = [p for p in facts.pipelines if p.role == Role.TRAIN and _full(p)]
+    evals = [p for p in facts.pipelines if p.role == Role.EVAL and _full(p)]
     if not trains or not evals:
         return
     for ev in evals:
@@ -178,27 +208,37 @@ def norm_drift(facts: ModuleFacts) -> Iterator[Hit]:
         tr = same[0] if same else (trains[0] if len(trains) == 1 else None)
         if tr is None:
             continue
-        diffs: list[str] = []
-        c = facts.constants
-        has_t, norm_t = normalize_params(tr, c)
-        has_e, norm_e = normalize_params(ev, c)
-        if has_t != has_e:
-            diffs.append(f"Normalize only in the {'training' if has_t else 'evaluation'} pipeline")
-        elif norm_t and norm_e and not (_close(norm_t[0], norm_e[0]) and _close(norm_t[1], norm_e[1])):
-            diffs.append(f"Normalize mean/std differ: train {list(norm_t[0])}/{list(norm_t[1])} vs "
-                         f"eval {list(norm_e[0])}/{list(norm_e[1])}")
-        st, se = final_size(tr, c), final_size(ev, c)
-        if st and se and st != se:
-            diffs.append(f"final input size differs: train {st[0]}x{st[1]} vs eval {se[0]}x{se[1]}")
-        if tr.lib == ev.lib == "torchvision" and scales_to_unit(tr) != scales_to_unit(ev):
-            diffs.append(f"[0,1] scaling (ToTensor/ToDtype(scale=True)) only in the "
-                         f"{'training' if scales_to_unit(tr) else 'evaluation'} pipeline")
+        diffs = _pipeline_diffs(tr, facts.constants, ev, facts.constants)
         if diffs:
-            yield Hit("TRAIN_EVAL_NORM_DRIFT", ev.line, ev.col,
-                      f"evaluation pipeline '{ev.label}' does not match training pipeline '{tr.label}' "
-                      f"(line {tr.line}): " + "; ".join(diffs),
-                      f"{tr.label}~{ev.label}", {"train_pipeline": tr.label, "train_line": tr.line,
-                                                 "eval_pipeline": ev.label, "differences": diffs})
+            yield _drift_hit(tr, ev, diffs)
+
+
+def norm_drift_cross_file(all_facts: list[ModuleFacts]) -> dict[str, list[Hit]]:
+    """Pair eval pipelines with the training pipeline of a sibling script (train.py vs eval.py).
+
+    Only for files that have evaluation pipelines but no training pipeline, and only when the
+    sibling files in the same directory define exactly one training pipeline: otherwise the
+    pairing would be a guess.
+    """
+    out: dict[str, list[Hit]] = {}
+    by_dir: dict[str, list[ModuleFacts]] = {}
+    for f in all_facts:
+        by_dir.setdefault(f.path.rsplit("/", 1)[0] if "/" in f.path else "", []).append(f)
+    for group in by_dir.values():
+        trains = [(f, p) for f in group for p in f.pipelines if p.role == Role.TRAIN and _full(p)]
+        for f in group:
+            evals = [p for p in f.pipelines if p.role == Role.EVAL and _full(p)]
+            if not evals or any(p.role == Role.TRAIN and _full(p) for p in f.pipelines):
+                continue
+            others = [(g, p) for g, p in trains if g is not f]
+            if len(others) != 1:
+                continue
+            tf, tr = others[0]
+            for ev in evals:
+                diffs = _pipeline_diffs(tr, tf.constants, ev, f.constants)
+                if diffs:
+                    out.setdefault(f.path, []).append(_drift_hit(tr, ev, diffs, train_file=tf.path))
+    return out
 
 
 # ---- loaders ---------------------------------------------------------------------------------

@@ -407,7 +407,7 @@ def _columns(adapter: Any) -> dict[str, str | None]:
 
 
 def code_only_report(target: str, findings: list[Finding], cfg: ResolvedConfig | None = None,
-                     started: float | None = None) -> AuditReport:
+                     started: float | None = None, code_files: int | None = None) -> AuditReport:
     """Report for runs without a dataset scan (static linter and/or loader probe only)."""
     if cfg is not None:
         findings = _post_process(findings, cfg, bounded=False)
@@ -417,6 +417,7 @@ def code_only_report(target: str, findings: list[Finding], cfg: ResolvedConfig |
         coverage_badge=CoverageBadge.CODE_ONLY,
         dataset=DatasetSummary(source=scrub_text(target), provider="code"),
         findings=sort_findings(findings),
+        code_files_scanned=code_files,
         perf={"total_seconds": round(time.perf_counter() - started, 3)} if started is not None else {},
     )
     return finalize_report(report)
@@ -458,6 +459,8 @@ def attach_code_findings(report: AuditReport, cfg: ResolvedConfig, code_paths: l
     elapsed = round(time.perf_counter() - t0, 3)
     report.perf["code_and_probe_seconds"] = elapsed
     report.perf["total_seconds"] = round(report.perf.get("total_seconds", 0.0) + elapsed, 3)
+    if analysis is not None:
+        report.code_files_scanned = len(analysis.files)
     if not extra and analysis is None:
         return report
     merged = correlate([*report.findings, *_post_process(extra, cfg, bounded=False)], analysis)
